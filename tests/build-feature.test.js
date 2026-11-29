@@ -304,6 +304,7 @@ async function stageRun({ scan, pass, ci, fix, verify, features, batch, omitBatc
     if (label === 'implement') return { status: 'done', summary: 'Adds a quota check.', commits: [] };
     if (label === 'scan-repo') return theScan;
     if (label.startsWith('codex-')) return { ran: true, findings: [] };
+    if (/(^|-)cold-answers$/.test(label)) return '/repo/.worktrees/quota-check/.build-feature/cold-answers.md';
     if (/(^|-)cold-read(-retry)?$/.test(label)) return reader ? reader(label) : 'Report: question 1 answered as "read it after checkout".';
     if (/(^|-)deslop$/.test(label)) {
       if (pass) return pass(label);
@@ -361,13 +362,13 @@ describe('build-feature doc check', () => {
 
   test('a changed doc gets one cold read, then one deslop agent, before the PR opens', async () => {
     const run = await stageRun({ scan: docScan });
-    expect(run.labels).toEqual(['implement', 'scan-repo', 'cold-read', 'deslop', 'open-pr', 'watch-ci-1']);
+    expect(run.labels).toEqual(['implement', 'scan-repo', 'cold-read', 'cold-answers', 'deslop', 'open-pr', 'watch-ci-1']);
     expect(run.result).toMatchObject({ status: 'ready', docCheck: { stillDiffer: [] } });
   });
 
   test('two changed docs still get one cold reader and one deslop agent', async () => {
     const run = await stageRun({ scan: { ...docScan, docFiles: [quotaDoc, refundsSkill] } });
-    expect(run.labels.filter((l) => /deslop|cold/.test(l))).toEqual(['cold-read', 'deslop']);
+    expect(run.labels.filter((l) => /deslop|cold/.test(l))).toEqual(['cold-read', 'cold-answers', 'deslop']);
     expect(run.prompt('cold-read')).toContain(`The file: ${quotaDoc.path}\nIt is a: doc\nThe file: ${refundsSkill.path}\nIt is a: skill\n`);
     const pass = run.prompt('deslop');
     expect(pass).toContain(`- ${quotaDoc.path} (a doc): Refunds`);
@@ -386,7 +387,7 @@ describe('build-feature doc check', () => {
   test('the deslop agent writes its answers before the report, then fixes, deslops, runs the checks and commits', async () => {
     const run = await stageRun({ scan: docScan });
     const pass = run.prompt('deslop');
-    const steps = ['Before you read the report, write your own answers', 'Act on the report', 'Deslop, as /repo/.agents/skills/deslop/SKILL.md says', 'run the repo\'s scripted docs checks', 'Then commit your changes'];
+    const steps = ['Read the intended answers in', 'Act on the report', 'Deslop, as /repo/.agents/skills/deslop/SKILL.md says', 'run the repo\'s scripted docs checks', 'Then commit your changes'];
     const at = steps.map((step) => pass.indexOf(step));
     expect(at.every((i) => i >= 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
@@ -395,6 +396,16 @@ describe('build-feature doc check', () => {
     expect(pass).toContain('/repo/.worktrees/quota-check/.build-feature/cold-answers.md');
     expect(pass).not.toContain(plan);
     expect(run.calls.find((c) => c.label === 'deslop').opts).toMatchObject({ model: 'sonnet', agentType: 'general-purpose' });
+  });
+
+  test('a second agent writes the intended answers from the plan and the diff, never from the report', async () => {
+    const run = await stageRun({ scan: docScan });
+    const answers = run.prompt('cold-answers');
+    expect(answers).toContain('/repo/.worktrees/quota-check/.build-feature/cold-answers.md');
+    expect(answers).toContain('.worktrees/quota-check/.build-feature/plan.md');
+    expect(answers).not.toContain('Report: question 1 answered');
+    expect(run.prompt('deslop')).toContain('Leave that file as it is');
+    expect(run.calls.find((c) => c.label === 'cold-answers').opts).toMatchObject({ model: 'sonnet', agentType: 'general-purpose' });
   });
 
   test('a doc whose read differs is reported, with its open items', async () => {
@@ -784,7 +795,7 @@ describe('build-feature verify stage', () => {
       scan: verifyScan,
       verify: (label) => ({ ...publishedVerify(label), docFilesChanged: label === 'verify-1' ? [quotaDoc.path] : [] }),
     });
-    expect(run.labels.filter((l) => l.startsWith('verify-1'))).toEqual(['verify-1', 'verify-1-cold-read', 'verify-1-deslop', 'verify-1-recheck']);
+    expect(run.labels.filter((l) => l.startsWith('verify-1'))).toEqual(['verify-1', 'verify-1-cold-read', 'verify-1-cold-answers', 'verify-1-deslop', 'verify-1-recheck']);
     expect(run.prompt('verify-1-deslop')).toContain('push with');
     expect(run.prompt('verify-1-deslop')).toContain('.build-feature/verify-1-cold-answers.md');
     expect(run.prompt('retick-verify-1')).toContain('when it has no Checks section, add one');
@@ -849,6 +860,7 @@ describe('build-feature models', () => {
       'codex-review': 'haiku',
       'scan-repo': 'haiku',
       'cold-read': 'sonnet',
+      'cold-answers': 'sonnet',
       deslop: 'sonnet',
       'open-pr': 'sonnet',
       'retick-open-pr': 'haiku',

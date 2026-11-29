@@ -18,7 +18,7 @@ export const meta = {
     {
       title: 'Doc check',
       detail:
-        'Skipped when the branch changes no doc or skill file; otherwise haiku scouts the branch, one fresh sonnet agent cold-reads every changed doc once, and one more fixes what the read found, deslops, runs the docs checks and commits',
+        'Skipped when the branch changes no doc or skill file; otherwise haiku scouts the branch, one fresh sonnet agent cold-reads every changed doc once while another writes the intended answers from the plan and the diff, and a third compares them, fixes what the read found, deslops, runs the docs checks and commits',
       model: 'sonnet',
     },
     {
@@ -631,8 +631,20 @@ The rules: ${scan.rulesFiles.join('\n')}`;
 }
 
 /**
- * The doc check: one blind cold read of every changed doc file, then one agent
- * that writes its own answers before it opens the report, fixes what the read
+ * What each changed doc is meant to tell a reader, written from the plan and
+ * the diff by an agent that never sees the cold reader's report.
+ */
+function intendedAnswersPrompt(scan, files, answersFile) {
+  const wt = scan.worktreePath;
+  return `These doc and skill files changed on the feature branch in the worktree at ${wt}. The plan is in ${planFile}, and \`git -C ${wt} diff origin/${base}...HEAD -- <file>\` shows each change. Each line names the sections the branch adds or changes:
+${listDocFiles(files)}
+
+Write your answers in ${answersFile}, as steps 3 and 4 of "Run it" in ${scan.coldReadSkillDir}/SKILL.md say: answer each question in ${scan.coldReadSkillDir}/references/cold-reader.md#the-questions for each file's kind, with what the file is meant to tell a reader, from the plan and the diff. Write "doesn't apply" where that skill says to. Edit no other file, and commit nothing. Reply with the path you wrote.${notes()}`;
+}
+
+/**
+ * The doc check: one blind cold read of every changed doc file, while a second
+ * agent writes the intended answers, then one agent that compares the two, fixes what the read
  * found, deslops the changed and redrafted sections, runs the scripted docs
  * checks and commits. `push` adds a push, for a doc that a later commit adds.
  * Returns `{ stop }` or `{ docCheck }`.
@@ -642,15 +654,22 @@ async function runDocCheck(scan, tag = '', push = false) {
   const stop = (reason) => ({ stop: { status: 'failed', stage: 'doc-check', branch, worktree, reason } });
   const allPaths = files.map((f) => f.path);
 
+  const wt = scan.worktreePath;
+  const answersFile = `${wt}/.build-feature/${tag}cold-answers.md`;
   const readerPrompt = coldReaderPrompt(scan, files);
   const readerOpts = { model: 'sonnet', agentType: 'general-purpose', phase: 'Doc check' };
+  // The intended answers are written while the reader reads, so no report exists yet to lean on.
+  const [firstReport, answered] = await Promise.all([
+    agent(readerPrompt, { ...readerOpts, label: `${tag}cold-read` }),
+    agent(intendedAnswersPrompt(scan, files, answersFile), { ...readerOpts, label: `${tag}cold-answers` }),
+  ]);
   // A read with no report doesn't count, so a fresh reader gets one more try.
-  let report = await agent(readerPrompt, { ...readerOpts, label: `${tag}cold-read` });
+  let report = firstReport;
   if (report === null) report = await agent(readerPrompt, { ...readerOpts, label: `${tag}cold-read-retry` });
   // A read that never finished leaves no tick to stand on.
   if (report === null) return stop('the cold read: no cold reader returned a report');
+  if (!answered) return stop('the cold read: no agent wrote the intended answers');
 
-  const wt = scan.worktreePath;
   const pushStep = push ? ` Then push with \`git -C ${wt} push\`, without force.` : '';
   const pass = await agent(
     `You wrote these doc and skill files on the feature branch in the worktree at ${wt}, for the plan in ${planFile}. Each line names the sections the branch adds or changes:
@@ -658,7 +677,7 @@ ${listDocFiles(files)}
 
 A cold reader with none of your context has read them, and its report is at the end of this prompt. Work through these steps in order, and edit no file outside the list.
 
-1. Before you read the report, write your own answers in ${wt}/.build-feature/${tag}cold-answers.md, as steps 3 and 4 of "Run it" in ${scan.coldReadSkillDir}/SKILL.md say: answer each question in ${scan.coldReadSkillDir}/references/cold-reader.md#the-questions for each file's kind, with what the file is meant to tell a reader. Write "doesn't apply" where that skill says to.
+1. Read the intended answers in ${answersFile}. Another agent wrote them from the plan and the diff before the report existed, so they are blind to it. Leave that file as it is.
 2. Act on the report as "Act on it" in that SKILL.md says: compare each answer with yours, fix the file for each finding, and redraft each section a fix lands in. Close every question yourself where that skill says to. Write into openItems each question only the user can answer, and each fix that belongs in a file outside the list, with the text you would write.
 3. Deslop, as ${scan.deslopSkillDir}/SKILL.md says, the sections each line above names and each section you redrafted. Do it yourself, in one pass, and spawn no subagent: this pass is the fresh deslop of the implementer's text. Then reread your own edits, as the "Text you wrote" section of that skill says: revert any change that changes a fact, breaks a format, cuts a rule's reason, or renames a term a check or script depends on.
 4. From the worktree root, run the repo's scripted docs checks: ${DOCS_CHECKS}. Fix each failure in the listed files. When a check can't run, or fails in another file, write that into openItems.
