@@ -278,9 +278,9 @@ const doneBatch = (features) => ({ verdicts: features.map((feature) => ({ featur
  * result in turn, and `fix` gives each CI fix result. `args` adds to the
  * workflow's args. `features` lists what the first verify agent finds, `batch(features, label)`
  * gives each batch's verdicts, and `verify(label)` gives the publishing
- * agent's report and a later rerun's.
+ * agent's report and a later rerun's. `answers(label)` gives the intended-answers agent's result.
  */
-async function stageRun({ scan, pass, ci, fix, verify, features, batch, omitBatch = false, reader, openPrHashes = true, args = {} } = {}) {
+async function stageRun({ scan, pass, ci, fix, verify, features, batch, omitBatch = false, reader, answers, openPrHashes = true, args = {} } = {}) {
   const calls = [];
   const ciResults = [...(ci || [{ conclusion: 'green', failures: [] }])];
   const theScan = scan || plainScan;
@@ -304,7 +304,7 @@ async function stageRun({ scan, pass, ci, fix, verify, features, batch, omitBatc
     if (label === 'implement') return { status: 'done', summary: 'Adds a quota check.', commits: [] };
     if (label === 'scan-repo') return theScan;
     if (label.startsWith('codex-')) return { ran: true, findings: [] };
-    if (/(^|-)cold-answers$/.test(label)) return '/repo/.worktrees/quota-check/.build-feature/cold-answers.md';
+    if (/(^|-)cold-answers$/.test(label)) return answers ? answers(label) : { written: true };
     if (/(^|-)cold-read(-retry)?$/.test(label)) return reader ? reader(label) : 'Report: question 1 answered as "read it after checkout".';
     if (/(^|-)deslop$/.test(label)) {
       if (pass) return pass(label);
@@ -403,9 +403,16 @@ describe('build-feature doc check', () => {
     const answers = run.prompt('cold-answers');
     expect(answers).toContain('/repo/.worktrees/quota-check/.build-feature/cold-answers.md');
     expect(answers).toContain('.worktrees/quota-check/.build-feature/plan.md');
-    expect(answers).not.toContain('Report: question 1 answered');
+    expect(answers).not.toContain('read it after checkout');
+    expect(run.calls.find((c) => c.label === 'cold-answers').opts.schema.required).toEqual(['written']);
     expect(run.prompt('deslop')).toContain('Leave that file as it is');
     expect(run.calls.find((c) => c.label === 'cold-answers').opts).toMatchObject({ model: 'sonnet', agentType: 'general-purpose' });
+  });
+
+  test('an answers agent that wrote no answers stops the run before the fixer', async () => {
+    const run = await stageRun({ scan: docScan, answers: () => ({ written: false }) });
+    expect(run.labels).not.toContain('deslop');
+    expect(run.result).toMatchObject({ status: 'failed', stage: 'doc-check', reason: 'the cold read: no agent wrote the intended answers' });
   });
 
   test('a doc whose read differs is reported, with its open items', async () => {
@@ -932,9 +939,10 @@ describe('build-feature resume', () => {
       const from = plain.labels.indexOf(firstOf[stage]);
       expect(from).toBeGreaterThanOrEqual(0);
       expect(resumed.calls.slice(0, from).map(keyOf)).toEqual(plain.calls.slice(0, from).map(keyOf));
-      const later = resumed.calls.slice(from).filter((c) => !/(^|-)cold-read(-retry)?$/.test(c.label));
+      const later = resumed.calls.slice(from).filter((c) => !/(^|-)cold-(read(-retry)?|answers)$/.test(c.label));
       expect(later.filter((c) => !c.prompt.includes(notesText)).map((c) => c.label)).toEqual([]);
       expect(resumed.prompt('cold-read')).not.toContain(notesText);
+      if (resumed.labels.includes('cold-answers')) expect(resumed.prompt('cold-answers')).not.toContain(notesText);
     });
   }
 

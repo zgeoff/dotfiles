@@ -240,6 +240,14 @@ const SCAN_SCHEMA = {
   },
 };
 
+const ANSWERS_SCHEMA = {
+  type: 'object',
+  required: ['written'],
+  properties: {
+    written: { type: 'boolean', description: 'True only when the answers file holds an answer to each question for each file' },
+  },
+};
+
 const DOC_PASS_SCHEMA = {
   type: 'object',
   required: ['files', 'readHead', 'head', 'committed'],
@@ -632,14 +640,15 @@ The rules: ${scan.rulesFiles.join('\n')}`;
 
 /**
  * What each changed doc is meant to tell a reader, written from the plan and
- * the diff by an agent that never sees the cold reader's report.
+ * the diff by an agent that never sees the cold reader's report. It gets no
+ * resume notes either, because a note can quote an earlier report.
  */
 function intendedAnswersPrompt(scan, files, answersFile) {
   const wt = scan.worktreePath;
   return `These doc and skill files changed on the feature branch in the worktree at ${wt}. The plan is in ${planFile}, and \`git -C ${wt} diff origin/${base}...HEAD -- <file>\` shows each change. Each line names the sections the branch adds or changes:
 ${listDocFiles(files)}
 
-Write your answers in ${answersFile}, as steps 3 and 4 of "Run it" in ${scan.coldReadSkillDir}/SKILL.md say: answer each question in ${scan.coldReadSkillDir}/references/cold-reader.md#the-questions for each file's kind, with what the file is meant to tell a reader, from the plan and the diff. Write "doesn't apply" where that skill says to. Edit no other file, and commit nothing. Reply with the path you wrote.${notes()}`;
+Write your answers in ${answersFile}, as steps 3 and 4 of "Run it" in ${scan.coldReadSkillDir}/SKILL.md say: answer each question in ${scan.coldReadSkillDir}/references/cold-reader.md#the-questions for each file's kind, with what the file is meant to tell a reader, from the plan and the diff. Write "doesn't apply" where that skill says to. Edit no other file, and commit nothing. Return written=true only when the file holds an answer to each question for each file.`;
 }
 
 /**
@@ -661,14 +670,14 @@ async function runDocCheck(scan, tag = '', push = false) {
   // The intended answers are written while the reader reads, so no report exists yet to lean on.
   const [firstReport, answered] = await Promise.all([
     agent(readerPrompt, { ...readerOpts, label: `${tag}cold-read` }),
-    agent(intendedAnswersPrompt(scan, files, answersFile), { ...readerOpts, label: `${tag}cold-answers` }),
+    agent(intendedAnswersPrompt(scan, files, answersFile), { ...readerOpts, label: `${tag}cold-answers`, schema: ANSWERS_SCHEMA }),
   ]);
   // A read with no report doesn't count, so a fresh reader gets one more try.
   let report = firstReport;
   if (report === null) report = await agent(readerPrompt, { ...readerOpts, label: `${tag}cold-read-retry` });
   // A read that never finished leaves no tick to stand on.
   if (report === null) return stop('the cold read: no cold reader returned a report');
-  if (!answered) return stop('the cold read: no agent wrote the intended answers');
+  if (answered?.written !== true) return stop('the cold read: no agent wrote the intended answers');
 
   const pushStep = push ? ` Then push with \`git -C ${wt} push\`, without force.` : '';
   const pass = await agent(
