@@ -686,7 +686,7 @@ ${listDocFiles(files)}
 
 A cold reader with none of your context has read them, and its report is at the end of this prompt. Work through these steps in order, and edit no file outside the list.
 
-1. Read the intended answers in ${answersFile}. Another agent wrote them from the plan and the diff before the report existed, so they are blind to it. Leave that file as it is.
+1. Read the intended answers in ${answersFile}. Another agent wrote them from the plan and the diff before the report existed, so they are blind to it. Leave that file as it is. When it is missing, or holds no answer for a listed file, stop: return blockedReason naming the file, and edit nothing.
 2. Act on the report as "Act on it" in that SKILL.md says: compare each answer with yours, fix the file for each finding, and redraft each section a fix lands in. Close every question yourself where that skill says to. Write into openItems each question only the user can answer, and each fix that belongs in a file outside the list, with the text you would write.
 3. Deslop, as ${scan.deslopSkillDir}/SKILL.md says, the sections each line above names and each section you redrafted. Do it yourself, in one pass, and spawn no subagent: this pass is the fresh deslop of the implementer's text. Then reread your own edits, as the "Text you wrote" section of that skill says: revert any change that changes a fact, breaks a format, cuts a rule's reason, or renames a term a check or script depends on.
 4. From the worktree root, run the repo's scripted docs checks: ${DOCS_CHECKS}. Fix each failure in the listed files. When a check can't run, or fails in another file, write that into openItems.

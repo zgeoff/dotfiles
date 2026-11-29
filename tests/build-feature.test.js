@@ -406,6 +406,7 @@ describe('build-feature doc check', () => {
     expect(answers).not.toContain('read it after checkout');
     expect(run.calls.find((c) => c.label === 'cold-answers').opts.schema.required).toEqual(['written']);
     expect(run.prompt('deslop')).toContain('Leave that file as it is');
+    expect(run.prompt('deslop')).toContain('When it is missing, or holds no answer for a listed file, stop: return blockedReason');
     expect(run.calls.find((c) => c.label === 'cold-answers').opts).toMatchObject({ model: 'sonnet', agentType: 'general-purpose' });
   });
 
