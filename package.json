@@ -3,9 +3,11 @@
   "private": true,
   "scripts": {
     "audit": "bun audit",
-    "test": "bun test"
+    "test": "bun test",
+    "check:docs": "chex prose length links readmes skill"
   },
   "devDependencies": {
-    "@types/bun": "1.4.5"
+    "@types/bun": "1.4.5",
+    "@zgeoff/chex": "0.4.8"
   }
 }
