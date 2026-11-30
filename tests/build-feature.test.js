@@ -398,6 +398,13 @@ describe('build-feature doc check', () => {
     expect(run.calls.find((c) => c.label === 'deslop').opts).toMatchObject({ model: 'sonnet', agentType: 'general-purpose' });
   });
 
+  test('it requires the scout to report the deslop and cold-read skill folders', async () => {
+    const run = await stageRun({ scan: docScan });
+    expect(run.calls.find((c) => c.label === 'scan-repo').opts.schema.required).toEqual(
+      expect.arrayContaining(['deslopSkillDir', 'coldReadSkillDir']),
+    );
+  });
+
   test('a second agent writes the intended answers from the plan and the diff, never from the report', async () => {
     const run = await stageRun({ scan: docScan });
     const answers = run.prompt('cold-answers');
