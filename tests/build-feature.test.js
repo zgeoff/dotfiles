@@ -959,3 +959,10 @@ describe('build-feature resume', () => {
     await expect(stageRun({ args: { resumeNotes: notesText, resumeFrom: 'deploy' } })).rejects.toThrow('resumeFrom must be one of');
   });
 });
+
+test('it requires the scout to report the deslop and cold-read skill folders', async () => {
+  const run = await stageRun({ scan: docScan });
+  expect(run.calls.find((c) => c.label === 'scan-repo').opts.schema.required).toEqual(
+    expect.arrayContaining(['deslopSkillDir', 'coldReadSkillDir']),
+  );
+});

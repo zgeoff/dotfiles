@@ -208,7 +208,16 @@ const DOC_FILE = {
 
 const SCAN_SCHEMA = {
   type: 'object',
-  required: ['worktreePath', 'head', 'docRule', 'docFiles', 'checkLines', 'verifySkill'],
+  required: [
+    'worktreePath',
+    'head',
+    'docRule',
+    'docFiles',
+    'deslopSkillDir',
+    'coldReadSkillDir',
+    'checkLines',
+    'verifySkill',
+  ],
   properties: {
     worktreePath: { type: 'string', description: 'Absolute path of the worktree' },
     head: { type: 'string', description: 'Short hash of the worktree HEAD' },
