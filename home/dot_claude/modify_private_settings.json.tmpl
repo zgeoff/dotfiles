@@ -34,6 +34,7 @@ printf '%s' "$current" | jq --indent 2 --argjson automode "$automode" --argjson 
     "sessionUrl": false
   },
   "includeCoAuthoredBy": false,
+  "cleanupPeriodDays": 90,
   "statusLine": {
     "type": "command",
     "command": "bash \"{{ .chezmoi.homeDir }}/.claude/statusline.sh\"",
