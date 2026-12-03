@@ -1,0 +1,35 @@
+# Runs on each merge to main, each day and on dispatch: the shared checks of the
+# commit, after pick-tests. dotfiles has no slow tests and no release.
+name: Main # repo sync and audit-fix find the workflow by this name
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: Space-separated slow-test job names; empty runs none
+        type: string
+        default: ''
+
+concurrency:
+  group:
+    ${{ github.event_name == 'push' && 'main-run-push' || format('main-run-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  pick-tests:
+    permissions:
+      contents: read
+      actions: read # reads past runs to find the base
+    uses: zgeoff/tools/.github/workflows/pick-tests.yml@bae3abcb462324dd203c5df8c68b5a65391dc53d # main
+    with:
+      only: ${{ inputs.tests }}
+
+  checks:
+    uses: zgeoff/tools/.github/workflows/checks.yml@bae3abcb462324dd203c5df8c68b5a65391dc53d # main

@@ -1,31 +1,34 @@
 # repo-sync delivers this file from zgeoff/tools
 #
-# Runs the shared Bun pull-request checks: separate gitleaks, static, test and
-# test-<lane> jobs in a public repo, and one checks job in a private one. In
-# both, the checks job fails when any check fails, so the ruleset requires
-# `pr / checks`. Three
-# optional repo variables change them: BUN_CHECK_SCRIPTS, a space-separated
-# list of package scripts that replaces the standard list (audit deadcode
-# format:check lint typecheck test, then each lane script),
-# NODE_VERSION, which sets up Node next to Bun, and BUN_CHECK_TIMEOUT_MINUTES,
-# the time limit of each job that runs tests (20 when unset).
+# Runs the shared checks on each pull request: `checks.yml` runs the scripts
+# that `.github/ci.yml` lists, and `pr-gate.yml` reports the one required
+# check, `pr / checks`. A repo with jobs of its own writes its own pr.yml in
+# place of this one.
 name: PR
 
 on:
   pull_request:
 
 concurrency:
-  group: pr-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
+  checks:
+    uses: zgeoff/tools/.github/workflows/checks.yml@2ef947b6471234189f17ad87b34919ccad783562 # main
+
+  # The gate runs after a failed or skipped job, so the required check always
+  # reports. It alone can comment on the pull request.
   pr:
-    # The gitleaks scan comments each finding on the pull request.
+    needs: [checks]
+    if: always()
     permissions:
       contents: read
       pull-requests: write
-    uses: zgeoff/tools/.github/workflows/bun-checks.yml@2ef947b6471234189f17ad87b34919ccad783562 # main
+      actions: read
+    uses: zgeoff/tools/.github/workflows/pr-gate.yml@2ef947b6471234189f17ad87b34919ccad783562 # main
     with:
-      scripts: ${{ vars.BUN_CHECK_SCRIPTS }}
-      node-version: ${{ vars.NODE_VERSION }}
-      timeout-minutes: ${{ fromJSON(vars.BUN_CHECK_TIMEOUT_MINUTES || '20') }}
+      needs: ${{ toJSON(needs) }}
