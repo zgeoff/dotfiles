@@ -1,5 +1,5 @@
 # Git hooks. pre-push comes from the chex baseline. This repo has no formatter, linter or type
-# checker, and CI runs none, so the three jobs that need one are skipped here.
+# checker, and CI runs none, so the three jobs that need one are skipped here, and so is chex-test.
 
 extends:
   - node_modules/@zgeoff/chex/lefthook.yml
@@ -30,4 +30,8 @@ pre-push:
     - name: chex-lint
       skip: true
     - name: chex-typecheck
+      skip: true
+    # The baseline's chex-test job runs rig related, whose tiny-invariant import is not installed,
+    # and dotfiles' tests are .js, so the job selects none of them anyway; CI runs bun test.
+    - name: chex-test
       skip: true

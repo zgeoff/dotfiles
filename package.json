@@ -11,7 +11,6 @@
     "@types/bun": "1.4.5",
     "@zgeoff/chex": "0.8.8",
     "@zgeoff/diet": "0.3.9",
-    "@zgeoff/rig": "0.3.10",
     "lefthook": "2.2.4"
   }
 }
