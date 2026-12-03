@@ -1,0 +1,33 @@
+# Git hooks. pre-push comes from the chex baseline. This repo has no formatter, linter or type
+# checker, and CI runs none, so the three jobs that need one are skipped here.
+
+extends:
+  - node_modules/@zgeoff/chex/lefthook.yml
+
+pre-commit:
+  jobs:
+    - name: chex-baseline
+      files: echo package.json
+      run: |
+        if [ ! -f node_modules/@zgeoff/chex/lefthook.yml ]; then
+          echo "chex-baseline: node_modules/@zgeoff/chex/lefthook.yml is missing, so lefthook runs none of the chex baseline's jobs; run bun install, then try again"
+          exit 1
+        fi
+        # {files}
+
+pre-push:
+  jobs:
+    - name: chex-baseline
+      files: echo package.json
+      run: |
+        if [ ! -f node_modules/@zgeoff/chex/lefthook.yml ]; then
+          echo "chex-baseline: node_modules/@zgeoff/chex/lefthook.yml is missing, so lefthook runs none of the chex baseline's jobs; run bun install, then try again"
+          exit 1
+        fi
+        # {files}
+    - name: chex-format:check
+      skip: true
+    - name: chex-lint
+      skip: true
+    - name: chex-typecheck
+      skip: true
