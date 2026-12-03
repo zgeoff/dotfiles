@@ -16,7 +16,10 @@ concurrency:
 
 jobs:
   hold:
+    # The sync App's own pushes need no guard: it never turns auto-merge on
+    # over a commit it didn't write.
+    if: github.event.sender.login != 'zgeoff-sync-bot[bot]'
     permissions:
       contents: write
       pull-requests: write
-    uses: zgeoff/tools/.github/workflows/repo-sync-guard.yml@a769b37a570a5ba76391db451b575702132af620 # main
+    uses: zgeoff/tools/.github/workflows/repo-sync-guard.yml@33e9fd6198a3e48b718cabce38249ac3baace9d0 # main
