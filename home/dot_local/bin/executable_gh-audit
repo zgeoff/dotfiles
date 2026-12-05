@@ -83,7 +83,7 @@ def pad($n): tostring | . + (" " * ([0, $n - length] | max));
 # A broken line, such as one cut short by a full disk, is skipped.
 [inputs | fromjson? | objects] as $events
 | ($events | map(select(.event == "end")) | map({key: .id, value: .}) | from_entries) as $ends
-| [$events[] | select(.event == "start")
+| [$events[] | select(.event == "start" and (.ts_ms | type) == "number")
    | . as $s | ($ends[$s.id] // null) as $e
    | $s + {running: ($e == null), end_ms: (if $e then $e.ts_ms else $now * 1000 end)}
    | select(.end_ms >= $cutoff * 1000)

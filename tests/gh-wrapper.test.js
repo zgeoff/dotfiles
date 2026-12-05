@@ -48,6 +48,7 @@ test('it reads only flags before --, and only a true --watch', () => {
   const ctx = setupTest();
 
   expect(ctx.run(['pr', 'checks', '12', '--watch=false']).stdout).toStartWith('ARGS: pr checks 12 --watch=false\n');
+  expect(ctx.run(['pr', 'checks', '12', '--watch=1']).stdout).toStartWith('ARGS: pr checks 12 --watch=1 --interval 60\n');
   expect(ctx.run(['pr', 'checks', '12', '--watch', '-i=20']).stdout).toStartWith('ARGS: pr checks 12 --watch -i=20\n');
   expect(ctx.run(['run', 'watch', '--', '99']).stdout).toStartWith('ARGS: run watch --interval 60 -- 99\n');
   expect(ctx.run(['pr', 'checks', '--', '--watch']).stdout).toStartWith('ARGS: pr checks -- --watch\n');
@@ -88,7 +89,13 @@ test('it logs a start and an end line for each call, with the session and comman
 test('it keeps secret values out of a private log', () => {
   const ctx = setupTest();
 
-  ctx.run(['secret', 'set', 'KITE', '--body', 'wren-value']);
+  mkdirSync(join(ctx.stateHome, 'gh-audit'), { recursive: true });
+  writeFileSync(join(ctx.stateHome, 'gh-audit/calls.jsonl'), '');
+  chmodSync(join(ctx.stateHome, 'gh-audit/calls.jsonl'), 0o644);
+  // The parent shell's command line holds the secret too.
+  Bun.spawnSync(['sh', '-c', `"${wrapperPath}" secret set KITE --body wren-value`], {
+    env: { PATH: process.env.PATH, HOME: scratch, GH_REAL: fakeGh, XDG_STATE_HOME: ctx.stateHome },
+  });
 
   const raw = readFileSync(join(ctx.stateHome, 'gh-audit/calls.jsonl'), 'utf8');
   expect(raw).not.toContain('wren-value');
@@ -151,7 +158,7 @@ test('the report counts each watch poll as a request, grouped by session', () =>
   mkdirSync(join(ctx.stateHome, 'gh-audit'), { recursive: true });
   writeFileSync(
     join(ctx.stateHome, 'gh-audit/calls.jsonl'),
-    `${log.map((line) => JSON.stringify(line)).join('\n')}\n{"event":"start","id":"cut-sh\n`,
+    `${log.map((line) => JSON.stringify(line)).join('\n')}\n{"event":"start","id":"cut-sh\n{"event":"start"}\n`,
   );
 
   const result = Bun.spawnSync([auditPath, 'report', '--since', '1h'], {
