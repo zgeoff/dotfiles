@@ -18,6 +18,8 @@ home/                 chezmoi source state; each name maps to its target through
   dot_local/bin/      personal CLIs
 tests/                bun tests for the CLIs, the Claude skills and workflow, the modify_ scripts
                       and the split between personal machines and the rest
+.github/ci.yml        the package scripts CI runs on each PR and each main run
+lefthook.yml          the pre-push hook: the chex baseline, which bun install sets up
 ```
 
 ## Make a change
@@ -30,7 +32,8 @@ tests/                bun tests for the CLIs, the Claude skills and workflow, th
    renders the templates against this machine's data. Expect only the change you meant.
 5. For each shell file you changed, render it with `chezmoi cat --source <worktree> <target>`, where
    `<target>` is its path under `$HOME`, and run `zsh -n` on the output.
-6. Run `bun test` from the repo root.
+6. Run `bun test` from the repo root. Run `bun install` first in a new worktree: it installs the
+   pre-push hook, which runs the chex baseline on each push.
 7. Open the pull request, and watch CI until it is green.
 
 ## Machines
