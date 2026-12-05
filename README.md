@@ -8,8 +8,8 @@ personal config for Arch & macOS, managed with [chezmoi](https://chezmoi.io).
 
 ## Layout
 
-- `home/` — chezmoi source state
-- `home/packages/` — `Yayfile` (Arch) and `Brewfile` (macOS)
+- [`home/`](./home): the chezmoi source state.
+- [`home/packages/`](./home/packages): the `Yayfile` for Arch and the `Brewfile` for macOS.
 
 ## Setup on a new machine
 
@@ -40,6 +40,6 @@ Changed source files are auto-staged (`git.autoAdd`); commit and push by hand.
 
 Encrypted files (e.g. `.ssh/config`, commercial fonts under `.local/share/fonts`)
 use [age](https://github.com/FiloSottile/age).
-Copy the identity key to `~/.config/chezmoi/key.txt` (mode 600) on each machine —
-it is provisioned out-of-band and never committed. Add new secrets with
+Copy the identity key to `~/.config/chezmoi/key.txt` (mode 600) on each machine.
+It is provisioned out-of-band and never committed. Add new secrets with
 `chezmoi add --encrypt <file>`.
