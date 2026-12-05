@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Shows who spends the GitHub API rate limit. The gh wrapper in this directory
+# logs each gh call; `gh-audit sample` logs the rate-limit counters, and
+# `gh-audit report` puts the two side by side.
+
+set -euo pipefail
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/gh-audit"
+calls_file="$state_dir/calls.jsonl"
+samples_file="$state_dir/ratelimit.jsonl"
+
+usage() {
+  cat <<'USAGE'
+Usage: gh-audit sample
+       gh-audit report [--since DURATION] [--human]
+
+  sample   Append the current GitHub rate-limit counters to ratelimit.jsonl.
+           GitHub does not count this call against the limit. A systemd user
+           timer runs it every minute on Linux.
+  report   Print one JSON object: every logged gh call in the window, the
+           calls grouped by session and by command with the requests each
+           made, and the rise in each rate-limit counter. DURATION is like
+           30m, 2h or 1d (default 1h). --human prints the same as tables.
+
+The requests are a floor: a paginated `gh api` counts as one request, and the
+graphql counter counts query points, not requests. A core rise far above the
+total suggests something outside gh used the token, such as an MCP server, a
+script with curl or Octokit, or a CI job.
+
+Files live in $XDG_STATE_HOME/gh-audit (default ~/.local/state/gh-audit).
+Example: gh-audit report --since 2h | jq '.sessions[0]'
+USAGE
+}
+
+to_seconds() {
+  local value=$1
+  case "$value" in
+    *s) echo "${value%s}" ;;
+    *m) echo $((${value%m} * 60)) ;;
+    *h) echo $((${value%h} * 3600)) ;;
+    *d) echo $((${value%d} * 86400)) ;;
+    *[!0-9]* | '') echo "gh-audit: bad duration '$value'" >&2; exit 2 ;;
+    *) echo "$value" ;;
+  esac
+}
+
+sample() {
+  mkdir -p "$state_dir"
+  local body
+  body=$(GH_AUDIT_SKIP=1 gh api rate_limit) || exit 1
+  jq -c --argjson ts "$(date +%s)" \
+    '{ts: $ts} + (.resources | with_entries(.value |= {used, limit, reset}))' \
+    <<<"$body" >>"$samples_file"
+}
+
+report() {
+  local since=1h human=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --since) since=${2:?--since needs a value}; shift 2 ;;
+      --since=*) since=${1#--since=}; shift ;;
+      --human) human=1; shift ;;
+      -h | --help) usage; exit 0 ;;
+      *) echo "gh-audit: unknown option $1" >&2; usage >&2; exit 2 ;;
+    esac
+  done
+  local now cutoff calls=$calls_file samples=$samples_file
+  now=$(date +%s)
+  cutoff=$((now - $(to_seconds "$since")))
+  [[ -r "$calls" ]] || calls=/dev/null
+  [[ -r "$samples" ]] || samples=/dev/null
+
+  local json
+  json=$(jq -n --argjson cutoff "$cutoff" --argjson now "$now" \
+    --rawfile calls "$calls" --rawfile samples "$samples" -f /dev/stdin <<'JQ'
+# A broken line, such as one cut short by a full disk, is skipped.
+def records: split("\n") | map(fromjson? | objects);
+# Count only the polls inside the window. `gh run watch` fetches the run and its
+# jobs on each poll; any other call counts as one request, and `gh auth token`
+# reads the token locally and counts as none.
+def per_poll: if .command == "run watch" then 2 else 1 end;
+def estimate:
+  if .command == "auth token" then 0
+  elif (.watch_interval // 0) > 0 then
+    ((([.end_ms, $now * 1000] | min) - ([.ts_ms, $cutoff * 1000] | max)) / 1000 / .watch_interval
+     | ceil | [., 1] | max) * per_poll
+  else (if .ts_ms >= $cutoff * 1000 then 1 else 0 end) end;
+def session:
+  if (.atc_session // "") != "" then "atc:" + .atc_session
+  elif (.claude_session // "") != "" then "claude:" + .claude_session
+  else "other:" + (.parent // "") end;
+def iso: floor | todate;
+
+($calls | records) as $events
+| ($events | map(select(.event == "end")) | map({key: .id, value: .}) | from_entries) as $ends
+| [$events[] | select(.event == "start" and (.ts_ms | type) == "number")
+   | ($ends[.id] // null) as $e
+   | {id, started: (.ts_ms / 1000 | iso), session: session, command, argv, cwd, parent,
+      watch_interval, running: ($e == null), exit: $e.exit, duration_ms: $e.duration_ms,
+      ts_ms, end_ms: (if $e then $e.ts_ms else $now * 1000 end)}
+   | select(.end_ms >= $cutoff * 1000)
+   | . + {requests: estimate}
+   | select(.requests > 0)
+   | del(.ts_ms, .end_ms)] as $list
+| ($samples | records | map(select((.ts | type) == "number" and .ts >= $cutoff)) | sort_by(.ts)) as $s
+| {
+    since: ($cutoff | iso),
+    until: ($now | iso),
+    total_requests: ($list | map(.requests) | add // 0),
+    sessions: ($list | group_by(.session)
+      | map({session: .[0].session, requests: (map(.requests) | add), calls: length,
+             running: (map(select(.running)) | length), cwds: (map(.cwd) | unique)})
+      | sort_by(-.requests)),
+    commands: ($list | group_by(.command)
+      | map({command: .[0].command, requests: (map(.requests) | add), calls: length})
+      | sort_by(-.requests)),
+    # Add up the rises between samples; after a reset, the new count is all new use.
+    counters: (if ($s | length) < 2 then null else
+      ($s[-1] | del(.ts) | keys | map(. as $b | {
+        key: $b,
+        value: {
+          rise: ([range(1; $s | length) as $i
+                  | $s[$i - 1][$b] as $a | $s[$i][$b] as $c
+                  | if $a == null or $c == null then 0
+                    elif $c.reset != $a.reset then $c.used
+                    else ([$c.used - $a.used, 0] | max) end] | add),
+          used: $s[-1][$b].used, limit: $s[-1][$b].limit, reset: ($s[-1][$b].reset | iso)
+        }}) | from_entries) end),
+    samples: ($s | length),
+    calls: $list
+  }
+JQ
+  )
+
+  if [[ -z "$human" ]]; then
+    printf '%s\n' "$json"
+    return
+  fi
+  jq -r '
+    def pad($n): tostring | . + (" " * ([0, $n - length] | max));
+    "gh calls from \(.since) to \(.until)",
+    "",
+    "By session (estimated requests; running means no end was logged)",
+    (.sessions[] | "\(.requests | pad(8)) \(.calls | pad(6)) calls  \(.running) running  \(.session)  \(.cwds | join(", "))"),
+    "",
+    "By command",
+    (.commands[] | "\(.requests | pad(8)) \(.calls | pad(6)) calls  gh \(.command)"),
+    "",
+    "Total estimated requests: \(.total_requests)",
+    "",
+    "Rate-limit counters over the same window",
+    (if .counters == null then "Fewer than 2 samples in the window. Run gh-audit sample, or start the timer."
+     else (.counters | to_entries[] | select(.value.rise > 0)
+           | "\(.value.rise | pad(8)) \(.key) (now \(.value.used)/\(.value.limit))") end),
+    "",
+    "The estimate is a floor, and the graphql counter counts query points, not requests."
+  ' <<<"$json"
+}
+
+case "${1:-}" in
+  sample) shift; sample "$@" ;;
+  report) shift; report "$@" ;;
+  -h | --help | '') usage ;;
+  *) echo "gh-audit: unknown command $1" >&2; usage >&2; exit 2 ;;
+esac

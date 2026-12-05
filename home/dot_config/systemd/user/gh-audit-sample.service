@@ -1,0 +1,6 @@
+[Unit]
+Description=Log the GitHub API rate-limit counters for gh-audit
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/gh-audit sample
