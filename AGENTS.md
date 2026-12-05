@@ -18,7 +18,7 @@ home/                 chezmoi source state; each name maps to its target through
   dot_local/bin/      personal CLIs
 tests/                bun tests for the CLIs, the Claude skills and workflow, the modify_ scripts
                       and the split between personal machines and the rest
-ci-settings.test.ts   checks that each script .github/ci.yml lists exists in package.json
+ci-settings.test.ts   checks that .github/ci.yml lists at least one script
 .github/ci.yml        the package scripts CI runs on each PR and each main run
 lefthook.yml          the pre-push hook: the chex baseline, which bun install sets up
 ```
