@@ -11,6 +11,8 @@ packages/**
 {{ end }}
 
 {{ if ne .chezmoi.os "linux" }}
+.config/systemd
+.config/systemd/**
 .config/mpd
 .config/mpd/**
 .config/ncmpcpp

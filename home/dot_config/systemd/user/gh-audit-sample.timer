@@ -1,0 +1,9 @@
+[Unit]
+Description=Log the GitHub API rate-limit counters every minute
+
+[Timer]
+OnCalendar=minutely
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -45,6 +45,8 @@ test('it gives a machine that is not personal only the listed CLIs', () => {
     'clip',
     'csql',
     'forecast',
+    'gh',
+    'gh-audit',
     'gst',
     'qcheck',
     'qpeek',
