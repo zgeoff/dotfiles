@@ -63,26 +63,34 @@ report() {
   echo "gh calls since $(date -d "@$cutoff" '+%F %T' 2>/dev/null || date -r "$cutoff" '+%F %T')"
   echo
   if [[ -s "$calls_file" ]]; then
-    jq -rs --argjson cutoff "$cutoff" --argjson now "$now" -f /dev/stdin "$calls_file" <<'JQ'
-# A watch loop polls once per interval; any other call counts as one request.
+    jq -nRr --argjson cutoff "$cutoff" --argjson now "$now" -f /dev/stdin "$calls_file" <<'JQ'
+# Count only the polls inside the window. `gh run watch` fetches the run and its
+# jobs on each poll; any other call counts as one request, and `gh auth token`
+# reads the token locally and counts as none. These are floors: a paginated
+# `gh api` makes one request per page.
+def polls_per_request: if .command == "run watch" then 2 else 1 end;
 def estimate:
-  if .watch_interval then
-    ([1, ((.duration_ms / 1000) / .watch_interval | ceil)] | max)
-  else 1 end;
+  if .command == "auth token" then 0
+  elif (.watch_interval // 0) > 0 then
+    ((([.end_ms, $now * 1000] | min) - ([.ts_ms, $cutoff * 1000] | max)) / 1000 / .watch_interval
+     | ceil | [., 1] | max) * polls_per_request
+  else (if .ts_ms >= $cutoff * 1000 then 1 else 0 end) end;
 def who:
-  if .atc_session != "" then "atc:" + .atc_session
-  elif .claude_session != "" then "claude:" + .claude_session[0:8]
-  else "other:" + (.parent | split(" ")[0] | split("/")[-1]) end;
+  if (.atc_session // "") != "" then "atc:" + .atc_session
+  elif (.claude_session // "") != "" then "claude:" + .claude_session[0:8]
+  else "other:" + ((.parent // "") | split(" ")[0] | split("/")[-1]) end;
 def pad($n): tostring | . + (" " * ([0, $n - length] | max));
-. as $events
+# A broken line, such as one cut short by a full disk, is skipped.
+[inputs | fromjson? | objects] as $events
 | ($events | map(select(.event == "end")) | map({key: .id, value: .}) | from_entries) as $ends
-| [$events[] | select(.event == "start" and .ts_ms >= $cutoff * 1000)
+| [$events[] | select(.event == "start")
    | . as $s | ($ends[$s.id] // null) as $e
-   | $s + {running: ($e == null),
-           duration_ms: (if $e then $e.duration_ms else ($now * 1000 - $s.ts_ms) end)}
-   | . + {requests: estimate, who: who}]
+   | $s + {running: ($e == null), end_ms: (if $e then $e.ts_ms else $now * 1000 end)}
+   | select(.end_ms >= $cutoff * 1000)
+   | . + {requests: estimate, who: who}
+   | select(.requests > 0)]
 | . as $calls
-| "By session (requests are estimates; running means no end was logged)",
+| "By session (estimated requests; running means no end was logged)",
   ($calls | group_by(.who)
    | map({name: .[0].who, calls: length, requests: (map(.requests) | add),
           running: (map(select(.running)) | length),
@@ -105,10 +113,10 @@ JQ
   echo
   echo "Rate-limit counters over the same window"
   if [[ -s "$samples_file" ]]; then
-    jq -rs --argjson cutoff "$cutoff" '
-      map(select(.ts >= $cutoff)) as $s
+    jq -nRr --argjson cutoff "$cutoff" '
+      [inputs | fromjson? | objects | select(.ts >= $cutoff)] | sort_by(.ts) as $s
       | if ($s | length) < 2 then "Fewer than 2 samples in the window. Run gh-audit sample, or start the timer."
-        else
+          else
           ($s[0] | del(.ts) | keys) as $buckets
           | $buckets[] as $b
           # Add up the rises; when the window resets, the new count is all new use.
@@ -125,7 +133,8 @@ JQ
     echo "No samples yet in $samples_file. Run gh-audit sample, or start the timer."
   fi
   echo
-  echo "Counter rises well above the estimate mean something outside gh used the token:"
+  echo "The estimate is a floor, and the graphql counter counts query points, not requests."
+  echo "A core rise far above the estimate suggests something outside gh used the token:"
   echo "an MCP server, a script with curl or Octokit, or a CI job."
 }
 

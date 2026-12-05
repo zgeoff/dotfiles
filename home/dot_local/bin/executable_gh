@@ -6,6 +6,9 @@
 #   GH_WATCH_INTERVAL  poll interval in seconds for `gh pr checks --watch` and
 #                      `gh run watch` when the call sets none (default 60)
 #   GH_AUDIT_SKIP=1    run the real gh without logging the call
+#
+# It runs under macOS Bash 3.2, where "${a[@]}" on an empty array trips set -u,
+# so each array expands as ${a[@]+"${a[@]}"}.
 
 set -uo pipefail
 
@@ -31,69 +34,62 @@ real_gh=${GH_REAL:-$(find_real_gh)} || {
 
 args=("$@")
 
+# Read flags only up to `--`; every word after it is an argument.
+end_of_flags=${#args[@]}
+for ((i = 0; i < ${#args[@]}; i++)); do
+  if [[ "${args[i]}" == -- ]]; then
+    end_of_flags=$i
+    break
+  fi
+done
+
 # The first two words that are not flags name the command, such as `pr checks`.
 # Skip the value after a flag that takes one, so `gh api -X POST /x` reads as `api /x`.
 words=()
-skip_next=""
-for arg in "${args[@]}"; do
-  if [[ -n "$skip_next" ]]; then
-    skip_next=""
-    continue
-  fi
+watching=""
+interval_set=""
+watch_interval=""
+for ((i = 0; i < end_of_flags; i++)); do
+  arg="${args[i]}"
   case "$arg" in
+    --watch | --watch=true) watching=1 ;;
+    --watch=*) watching="" ;;
+    --interval | -i) interval_set=1; watch_interval="${args[i + 1]:-}"; i=$((i + 1)) ;;
+    --interval=*) interval_set=1; watch_interval="${arg#--interval=}" ;;
+    -i=*) interval_set=1; watch_interval="${arg#-i=}" ;;
+    -i[0-9]*) interval_set=1; watch_interval="${arg#-i}" ;;
     -X | --method | -H | --header | -f | -F | --field | --raw-field | -q | --jq | -t | --template | \
-      -R | --repo | -i | --interval | --input | -b | --body | -B | --base | -L | --limit)
-      skip_next=1
-      continue
-      ;;
-    -*) continue ;;
+      -R | --repo | --input | -b | --body | -B | --base | -L | --limit) i=$((i + 1)) ;;
+    -*) ;;
+    *) ((${#words[@]} < 2)) && words+=("$arg") ;;
   esac
-  words+=("$arg")
-  ((${#words[@]} == 2)) && break
 done
 command_name="${words[*]:-}"
 
-has_arg() {
-  local wanted arg
-  for arg in "${args[@]}"; do
-    for wanted in "$@"; do
-      [[ "$arg" == "$wanted" || "$arg" == "$wanted="* ]] && return 0
-    done
-  done
-  return 1
-}
-
-has_interval() {
-  local arg
-  for arg in "${args[@]}"; do
-    [[ "$arg" == --interval || "$arg" == --interval=* || "$arg" == -i || "$arg" =~ ^-i[0-9]+$ ]] && return 0
-  done
-  return 1
-}
-
-watch_interval=""
-if [[ "$command_name" == "pr checks" ]] && has_arg --watch || [[ "$command_name" == "run watch" ]]; then
-  if has_interval; then
-    for ((i = 0; i < ${#args[@]}; i++)); do
-      case "${args[i]}" in
-        --interval | -i) watch_interval="${args[i + 1]:-}" ;;
-        --interval=*) watch_interval="${args[i]#--interval=}" ;;
-        -i[0-9]*) watch_interval="${args[i]#-i}" ;;
-      esac
-    done
-  else
+if [[ "$command_name" == "pr checks" && -n "$watching" ]] || [[ "$command_name" == "run watch" ]]; then
+  if [[ -z "$interval_set" ]]; then
     watch_interval="${GH_WATCH_INTERVAL:-60}"
-    args+=(--interval "$watch_interval")
+    # Insert the flag before any `--`, where gh still reads it as a flag. The
+    # command words are there, so args is not empty.
+    args=("${args[@]:0:end_of_flags}" --interval "$watch_interval" "${args[@]:end_of_flags}")
   fi
+else
+  watch_interval=""
 fi
 
-log_file="${XDG_STATE_HOME:-$HOME/.local/state}/gh-audit/calls.jsonl"
+state_home="${XDG_STATE_HOME:-${HOME:-}/.local/state}"
+log_file="$state_home/gh-audit/calls.jsonl"
 
+# Logging must never change what gh does: any failure here is silent.
 log_event() {
   [[ "${GH_AUDIT_SKIP:-}" == 1 ]] && return 0
+  [[ -n "${XDG_STATE_HOME:-}${HOME:-}" ]] || return 0
   command -v jq >/dev/null || return 0
-  mkdir -p "${log_file%/*}" 2>/dev/null || return 0
-  jq -nc "$@" >>"$log_file" 2>/dev/null || true
+  [[ ! -e "$log_file" || -f "$log_file" ]] || return 0
+  {
+    (umask 077 && mkdir -p "${log_file%/*}") &&
+      (umask 077 && jq -nc "$@" >>"$log_file")
+  } 2>/dev/null || true
 }
 
 now_ms() {
@@ -103,35 +99,47 @@ now_ms() {
   printf '%s\n' "$t"
 }
 
+# Keep each record short, so one write appends it whole, and keep values that
+# may be secrets out of the log.
+case "$command_name" in
+  auth* | secret* | variable* | ssh-key* | gpg-key*) logged_args=("$command_name" "[arguments not logged]") ;;
+  *) logged_args=(${args[@]+"${args[@]:0:20}"}) ;;
+esac
+
 call_id="$$-$(now_ms)-$RANDOM"
 start_ms=$(now_ms)
 parent_command=$(ps -o args= -p "$PPID" 2>/dev/null | cut -c1-200)
 
 log_event \
   --arg event start --arg id "$call_id" --argjson ts_ms "$start_ms" \
-  --arg command "$command_name" --arg cwd "$PWD" \
+  --arg command "$command_name" --arg cwd "${PWD:0:200}" \
   --argjson pid "$$" --argjson ppid "$PPID" --arg parent "$parent_command" \
   --arg claude_session "${CLAUDE_CODE_SESSION_ID:-}" --arg atc_session "${ATC_SESSION_ID:-}" \
   --arg watch_interval "$watch_interval" \
   '{event: $event, id: $id, ts_ms: $ts_ms, command: $command, cwd: $cwd,
     pid: $pid, ppid: $ppid, parent: $parent,
     claude_session: $claude_session, atc_session: $atc_session,
-    watch_interval: (if $watch_interval == "" then null else ($watch_interval | tonumber? // null) end),
-    argv: $ARGS.positional}' \
-  --args -- "${args[@]}"
+    watch_interval: ($watch_interval | tonumber? // null | if . != null and . > 0 then . else null end),
+    argv: ($ARGS.positional | map(.[0:200]))}' \
+  --args -- ${logged_args[@]+"${logged_args[@]}"}
 
 # Run gh as a child so the wrapper can log how long it ran. A shell without job
 # control points a background job's stdin at /dev/null, so pass stdin through.
-"$real_gh" "${args[@]}" <&0 &
+# That shell also starts the child with SIGINT ignored, so Ctrl-C reaches only
+# the wrapper, which stops the child with SIGTERM and exits 130 as gh would.
+"$real_gh" ${args[@]+"${args[@]}"} <&0 &
 child=$!
-trap 'kill -TERM "$child" 2>/dev/null' TERM HUP
-trap 'kill -INT "$child" 2>/dev/null' INT
+interrupted=""
+trap 'interrupted=1; kill -TERM "$child" 2>/dev/null' INT
+trap 'kill -TERM "$child" 2>/dev/null' TERM
+trap 'kill -HUP "$child" 2>/dev/null' HUP
 
 while :; do
   wait "$child"
   status=$?
   kill -0 "$child" 2>/dev/null || break
 done
+[[ -n "$interrupted" ]] && status=130
 
 log_event \
   --arg event end --arg id "$call_id" --argjson ts_ms "$(now_ms)" \

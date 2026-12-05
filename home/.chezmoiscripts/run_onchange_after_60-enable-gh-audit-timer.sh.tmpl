@@ -3,6 +3,6 @@
 # gh-audit-sample.timer hash: {{ include "dot_config/systemd/user/gh-audit-sample.timer" | sha256sum }}
 set -euo pipefail
 command -v systemctl >/dev/null || exit 0
-systemctl --user daemon-reload || exit 0
+systemctl --user daemon-reload
 systemctl --user enable --now gh-audit-sample.timer
 {{- end }}
