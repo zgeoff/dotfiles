@@ -7,7 +7,7 @@
       "devDependencies": {
         "@types/bun": "1.4.5",
         "@zgeoff/chex": "0.8.8",
-        "@zgeoff/diet": "0.3.9",
+        "@zgeoff/diet": "0.3.10",
         "lefthook": "2.2.4",
       },
     },
@@ -59,7 +59,7 @@
 
     "@zgeoff/chex": ["@zgeoff/chex@0.8.8", "", { "dependencies": { "@zgeoff/std": "0.8.1", "oxc-parser": "0.160.0", "ts-pattern": "5.9.2", "yaml": "2.9.1" }, "bin": { "chex": "src/cli.ts" } }, "sha512-Gxv4QCI29yBYMPtp461CcIn65C5a6tCwhCuI43X4QeEvZj01ouPyXRvrY7AoQCKIXc4shG20XFJdGkoGJZlCuQ=="],
 
-    "@zgeoff/diet": ["@zgeoff/diet@0.3.9", "", { "bin": { "diet": "diet.sh" } }, "sha512-r2p+yJibasIc2A5U+yXmuDE4tpgFAw3aYCsRV4zPTTkc+iz22VjEv9ufTQ6GNiz7PT12W9+dp9aTa0aSou4mcA=="],
+    "@zgeoff/diet": ["@zgeoff/diet@0.3.10", "", { "bin": { "diet": "diet.sh" } }, "sha512-KAQyvnp7kCtGrk4fRNjAHwzje6W7x9ubtmDujYGHAwxdEZLQI9P+GJTHC/vlKe52n4pH36tA6p2h448AqZANUQ=="],
 
     "@zgeoff/std": ["@zgeoff/std@0.8.1", "", {}, "sha512-jYoyelGYoiI1CbAwNFRd1mnq3gljYa2vHXlsFXVw60v+hSzEjeeXQUWxQnawKdUgKMVOYwDRuvXHn+stZr3lXQ=="],
 
