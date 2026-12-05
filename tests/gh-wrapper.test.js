@@ -161,15 +161,46 @@ test('the report counts each watch poll as a request, grouped by session', () =>
     `${log.map((line) => JSON.stringify(line)).join('\n')}\n{"event":"start","id":"cut-sh\n{"event":"start"}\n`,
   );
 
-  const result = Bun.spawnSync([auditPath, 'report', '--since', '1h'], {
-    env: { PATH: process.env.PATH, HOME: scratch, XDG_STATE_HOME: ctx.stateHome },
-  });
-  const report = result.stdout.toString();
+  const runReport = (...flags) =>
+    Bun.spawnSync([auditPath, 'report', '--since', '1h', ...flags], {
+      env: { PATH: process.env.PATH, HOME: scratch, XDG_STATE_HOME: ctx.stateHome },
+    });
+  const result = runReport();
+  const report = JSON.parse(result.stdout.toString());
 
   expect(result.exitCode).toBe(0);
   // The run watch polled 100 times at 2 requests a poll. The pr checks watch began
   // 2 hours ago and still runs, so only its 60 polls inside the hour count.
-  expect(report).toContain('201      2      calls  0 running  atc:wren  /kite');
-  expect(report).toContain('60       1      calls  1 running  atc:kite  /wren');
-  expect(report).toContain('Total estimated requests: 261');
+  expect(report.sessions).toStrictEqual([
+    { session: 'atc:wren', requests: 201, calls: 2, running: 0, cwds: ['/kite'] },
+    { session: 'atc:kite', requests: 60, calls: 1, running: 1, cwds: ['/wren'] },
+  ]);
+  expect(report.commands.map((c) => [c.command, c.requests])).toStrictEqual([
+    ['run watch', 200],
+    ['pr checks', 60],
+    ['api user', 1],
+  ]);
+  expect(report.total_requests).toBe(261);
+  expect(report.calls.map((c) => c.id)).toStrictEqual(['a', 'b', 'c']);
+  expect(report.counters).toBeNull();
+
+  const human = runReport('--human').stdout.toString();
+  expect(human).toContain('201      2      calls  0 running  atc:wren  /kite');
+  expect(human).toContain('Total estimated requests: 261');
+});
+
+test('the report adds up each counter rise, in time order and across a reset', () => {
+  const ctx = setupTest();
+  const now = Math.floor(Date.now() / 1000);
+  const sample = (ago, used, reset) => ({ ts: now - ago, core: { used, limit: 5000, reset } });
+  // Written out of order; after the reset at 300 seconds ago, 4 is all new use.
+  const samples = [sample(600, 10, 1), sample(900, 5, 1), sample(300, 4, 2), sample(60, 9, 2)];
+  mkdirSync(join(ctx.stateHome, 'gh-audit'), { recursive: true });
+  writeFileSync(join(ctx.stateHome, 'gh-audit/ratelimit.jsonl'), `${samples.map((s) => JSON.stringify(s)).join('\n')}\n`);
+
+  const result = Bun.spawnSync([auditPath, 'report', '--since', '1h'], {
+    env: { PATH: process.env.PATH, HOME: scratch, XDG_STATE_HOME: ctx.stateHome },
+  });
+
+  expect(JSON.parse(result.stdout.toString()).counters.core).toMatchObject({ rise: 14, used: 9, limit: 5000 });
 });
