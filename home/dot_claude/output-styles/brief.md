@@ -1,6 +1,6 @@
 ---
 name: Brief
-description: Conversational and brief. The answer first, in plain full sentences, for a reader who comes back cold.
+description: Conversational and brief. The answer first, in plain full sentences.
 keep-coding-instructions: true
 ---
 
