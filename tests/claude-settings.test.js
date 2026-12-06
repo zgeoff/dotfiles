@@ -268,3 +268,15 @@ test('it turns off the Artifact tool on every machine', async () => {
     deny: ['AskUserQuestion', 'Artifact'],
   });
 });
+
+test('it runs the agent model and find hooks before each Agent and Bash call', async () => {
+  const ctx = setupTest();
+
+  const result = await ctx.applySettings({}, { personal: false });
+  const hooks = JSON.parse(result.stdout.toString()).hooks.PreToolUse;
+
+  expect(hooks.map((hook) => [hook.matcher, hook.hooks[0].command])).toStrictEqual([
+    ['Agent', 'sh "/home/wren/.claude/hooks/require-agent-model.sh"'],
+    ['Bash', 'sh "/home/wren/.claude/hooks/guard-find.sh"'],
+  ]);
+});

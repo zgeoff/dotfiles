@@ -37,6 +37,9 @@ packages/**
 # Personal machines only. tests/machine-split.test.js reads this block.
 # mints tokens against the personal 1Password account
 .local/bin/op-mint
+# reaches the personal 1Password vaults
+.claude/skills/credentials
+.claude/skills/credentials/**
 # read the machine user's key and token from the personal 1Password account
 .local/bin/agent-identity
 .local/bin/agent-onboard

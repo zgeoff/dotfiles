@@ -32,6 +32,7 @@ I often run many agents at once, and I come back to you cold. Write each message
 - Do not add attribution lines (Co-authored-by, "Generated with", session URLs) to commit messages or PR descriptions.
 - Verify framework capability claims against current docs — I may know of releases newer than your training cutoff.
 - Keep anything worth persisting in a file I can read and diff, such as AGENTS.md, a repo doc, a skill, or an issue or PR comment.
+- Do related work in the same PR, whatever its size, including each defect you meet along the way. I'd rather review one bigger PR than track a follow-up. File a follow-up issue only for work in another repo, or work that needs my decision.
 - Clean up after yourself without being asked. When work lands, remove its worktrees, local and remote branches, dev instances, test containers, images and volumes, and leftover processes. Check for unpushed or uncommitted work first, and keep anything that is not landed.
 - When you mention a PR, an issue or a ticket, say what it is in plain words and make those words the link: "the [retry fix for the upload queue](https://github.com/wren/kite/pull/12) is merged". Never write a bare number or ID.
 - Invent the text of examples, tests and fixtures. Never use my messages, my memories, or the names of people I know.
