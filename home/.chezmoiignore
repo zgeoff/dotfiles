@@ -40,9 +40,6 @@ packages/**
 # reaches the personal 1Password vaults
 .claude/skills/credentials
 .claude/skills/credentials/**
-# the owner's choices for personal projects
-.claude/skills/stack-taste
-.claude/skills/stack-taste/**
 # read the machine user's key and token from the personal 1Password account
 .local/bin/agent-identity
 .local/bin/agent-onboard
