@@ -61,20 +61,27 @@ printf '%s' "$current" | jq --indent 2 --argjson automode "$automode" --argjson 
       },
       {
         "matcher": "Bash",
-        "hooks": [{ "type": "command", "command": "sh \"{{ .chezmoi.homeDir }}/.claude/hooks/guard-find.sh\"" }]
+        "hooks": [{ "type": "command", "command": "sh \"{{ .chezmoi.homeDir }}/.claude/hooks/guard-bash.sh\"" }]
       }
     ]
   }
-{{- if and (hasKey . "personal") .personal }},
+,
   "enabledPlugins": {
+    "worktrunk@worktrunk": true
+{{- if and (hasKey . "personal") .personal }},
     "codex-image@codex-image-in-cc": true
+{{- end }}
   },
   "extraKnownMarketplaces": {
+    "worktrunk": {
+      "source": { "source": "github", "repo": "max-sixty/worktrunk" }
+    }
+{{- if and (hasKey . "personal") .personal }},
     "codex-image-in-cc": {
       "source": { "source": "github", "repo": "KingGyuSuh/codex-image-in-cc" }
     }
-  }
 {{- end }}
+  }
 }' '. * $owned
   | if $automode != null then .autoMode = $automode else . end
   # Geoff answers questions in plain text, so take AskUserQuestion out of the toolset

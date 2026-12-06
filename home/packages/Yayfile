@@ -21,6 +21,7 @@ zsh-completions
 # source code control
 git
 git-lfs
+worktrunk
 
 # utils
 cronie

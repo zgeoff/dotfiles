@@ -7,6 +7,7 @@ brew 'zsh-completions'
 # source code control
 brew 'git'
 brew 'git-lfs'
+brew 'worktrunk'
 
 # utils
 brew 'coreutils'
