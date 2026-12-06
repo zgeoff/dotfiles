@@ -2,3 +2,8 @@
 .zcompletions
 .config/cloud/cli.example.toml
 .claude/output-styles/ste-direct.md
+.local/bin/wtmv
+.local/bin/wtnb
+.local/bin/wtpick
+.local/bin/wtrm
+.zfuncs/_wtnb

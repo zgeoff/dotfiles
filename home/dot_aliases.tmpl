@@ -80,10 +80,7 @@ za() { zellij attach -c agents; }
 # cli
 alias shc="shellcheck"
 alias shfc="shfmt"
-alias wt='cd "$(wtpick)"'
-wtnb() { cd "$(command wtnb "$@")"; }
 {{ if eq .chezmoi.os "darwin" -}}
-alias wtc='cursor -n "$(wtpick)"'
 alias ca='cursor agent --model=gpt-5'
 {{ end -}}
 

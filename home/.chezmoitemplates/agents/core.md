@@ -51,7 +51,7 @@ I often run many agents at once, and I come back to you cold. Write each message
 
 # Branches and pull requests
 
-- Work on a fresh branch cut from `main`, in its own worktree. Make the worktree with `wt switch --create <branch> --base main`, which puts it at `.worktrees/<branch>` and installs the dependencies, and remove it with `wt remove` once the work lands. Never work on `main` or on top of the current branch, unless I name another base, as a stacked PR does, or tell you to work in place or push straight to `main`. Never run `wt merge`: every change lands through a PR.
+- Work on a fresh branch cut from `main`, in its own worktree. Make the worktree with `wt switch --create <branch> --base main`, which puts it at `.worktrees/<branch>` and installs the dependencies. Work from that folder: in the agent shell, `wt` doesn't change directory for you. Remove the worktree with `wt remove` once the work lands. Never work on `main` or on top of the current branch, unless I name another base, as a stacked PR does, or tell you to work in place or push straight to `main`. Never run `wt merge`: every change lands through a PR.
 - Write each commit message as a Conventional Commit in the imperative mood ("add X", never "added X"). Write the PR title as one too, because a squash merge makes it the commit subject.
 - Do related work in the same PR, whatever its size, including each defect you meet along the way. I'd rather review one bigger PR than track a follow-up. File a follow-up issue only for work in another repo, or work that needs my decision.
 - Before folding an issue's work into another PR, or closing an issue via a different PR, check for an existing open PR on that issue first.
