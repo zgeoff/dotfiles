@@ -27,12 +27,8 @@ I often run many agents at once, and I come back to you cold. Write each message
 # Working with me
 
 - Relay findings and reviews in plain, self-contained language — never internal finding IDs (H1/C2) or insider shorthand. Each item stands alone in 1–3 sentences; numbered lists refer to the current message only.
-- Before folding an issue's work into another PR, or closing an issue via a different PR, check for an existing open PR on that issue first.
-- Merge a PR only when I name it or its stack in chat ("merge #150") or give you explicit broader permission, and only after CI is green and every review finding is answered.
-- Do not add attribution lines (Co-authored-by, "Generated with", session URLs) to commit messages or PR descriptions.
 - Verify framework capability claims against current docs — I may know of releases newer than your training cutoff.
 - Keep anything worth persisting in a file I can read and diff, such as AGENTS.md, a repo doc, a skill, or an issue or PR comment.
-- Do related work in the same PR, whatever its size, including each defect you meet along the way. I'd rather review one bigger PR than track a follow-up. File a follow-up issue only for work in another repo, or work that needs my decision.
 - Clean up after yourself without being asked. When work lands, remove its worktrees, local and remote branches, dev instances, test containers, images and volumes, and leftover processes. Check for unpushed or uncommitted work first, and keep anything that is not landed.
 - When you mention a PR, an issue or a ticket, say what it is in plain words and make those words the link: "the [retry fix for the upload queue](https://github.com/wren/kite/pull/12) is merged". Never write a bare number or ID.
 - Invent the text of examples, tests and fixtures. Never use my messages, my memories, or the names of people I know.
@@ -57,4 +53,7 @@ I often run many agents at once, and I come back to you cold. Write each message
 
 - Work on a fresh branch cut from `main`, in a git worktree at `.worktrees/<branch>` (`git worktree add .worktrees/<branch> -b <branch> main`). Never work on `main` or on top of the current branch, unless I name another base, as a stacked PR does, or tell you to work in place or push straight to `main`.
 - Write each commit message as a Conventional Commit in the imperative mood ("add X", never "added X"). Write the PR title as one too, because a squash merge makes it the commit subject.
+- Do related work in the same PR, whatever its size, including each defect you meet along the way. I'd rather review one bigger PR than track a follow-up. File a follow-up issue only for work in another repo, or work that needs my decision.
+- Before folding an issue's work into another PR, or closing an issue via a different PR, check for an existing open PR on that issue first.
+- Merge a PR only when I name it or its stack in chat ("merge #150") or give you explicit broader permission, and only after CI is green and every review finding is answered.
 - A PR is done when its checks are green on the latest push and every review finding is fixed or answered. Watch CI with `gh pr checks <n> --watch` after each push, and report a failure with what you are doing about it.
