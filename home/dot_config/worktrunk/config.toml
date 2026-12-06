@@ -1,0 +1,6 @@
+# worktrunk (wt): one worktree per branch, at .worktrees/<branch> inside the repo.
+worktree-path = ".worktrees/{{ branch | sanitize }}"
+
+# Install a Bun project's dependencies before the new worktree is used.
+[pre-start]
+deps = "test -f bun.lock && bun install || true"

@@ -53,10 +53,6 @@ test('it gives a machine that is not personal only the listed CLIs', () => {
     'qrm',
     'weather',
     'widget',
-    'wtmv',
-    'wtnb',
-    'wtpick',
-    'wtrm',
     'zed',
   ]);
 });

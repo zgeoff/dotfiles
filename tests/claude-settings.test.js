@@ -241,7 +241,7 @@ test('it sets the advisor model on a machine that is not personal', async () => 
   expect(JSON.parse(result.stdout.toString()).advisorModel).toBe('fable');
 });
 
-test('it keeps a plugin that a machine that is not personal has turned on', async () => {
+test('it keeps a plugin that a machine that is not personal has turned on, beside worktrunk', async () => {
   const ctx = setupTest();
   const live = { enabledPlugins: { 'codex-image@codex-image-in-cc': true } };
 
@@ -249,6 +249,7 @@ test('it keeps a plugin that a machine that is not personal has turned on', asyn
 
   expect(JSON.parse(result.stdout.toString()).enabledPlugins).toStrictEqual({
     'codex-image@codex-image-in-cc': true,
+    'worktrunk@worktrunk': true,
   });
 });
 
@@ -267,4 +268,16 @@ test('it turns off the Artifact tool on every machine', async () => {
     env: '1',
     deny: ['AskUserQuestion', 'Artifact'],
   });
+});
+
+test('it runs the agent model and find hooks before each Agent and Bash call', async () => {
+  const ctx = setupTest();
+
+  const result = await ctx.applySettings({}, { personal: false });
+  const hooks = JSON.parse(result.stdout.toString()).hooks.PreToolUse;
+
+  expect(hooks.map((hook) => [hook.matcher, hook.hooks[0].command])).toStrictEqual([
+    ['Agent', 'sh "/home/wren/.claude/hooks/require-agent-model.sh"'],
+    ['Bash', 'sh "/home/wren/.claude/hooks/guard-bash.sh"'],
+  ]);
 });

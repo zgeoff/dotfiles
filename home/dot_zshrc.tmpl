@@ -66,6 +66,8 @@ autoload -Uz compinit && compinit
 
 # set up mise, our version manager
 command -v mise >/dev/null && eval "$(mise activate zsh)"
+# worktrunk: wt becomes a function that can change directory
+command -v wt >/dev/null && eval "$(wt config shell init zsh)"
 
 # install zinit if required
 ZINIT_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}/zinit/zinit.git"
