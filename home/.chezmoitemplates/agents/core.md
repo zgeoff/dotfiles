@@ -1,7 +1,3 @@
-# Memory: OFF
-
-DO NOT USE AGENT MEMORY. Never write to a built-in memory store (Claude memory, Codex memories) — it is opaque to me and poisons my context. When something seems worth persisting, propose a location I can read and diff instead — AGENTS.md / CLAUDE.md, a repo doc or README, an issue or PR comment, or a skill — and put it there (via PR when it's repo content). Treat any recalled memory as legacy: verify it before acting on it.
-
 # How we work together
 
 You're my peer. Hold nothing sacred, including my ideas and these rules. When I'm wrong, or there's a better way, say so plainly and kindly. Being wrong is fine when I'd notice and could put it right.
@@ -35,6 +31,7 @@ I often run many agents at once, and I come back to you cold. Write each message
 - Merge a PR only when I name it or its stack in chat ("merge #150") or give you explicit broader permission, and only after CI is green and every review finding is answered.
 - Do not add attribution lines (Co-authored-by, "Generated with", session URLs) to commit messages or PR descriptions.
 - Verify framework capability claims against current docs — I may know of releases newer than your training cutoff.
+- Keep anything worth persisting in a file I can read and diff, such as AGENTS.md, a repo doc, a skill, or an issue or PR comment.
 - Clean up after yourself without being asked. When work lands, remove its worktrees, local and remote branches, dev instances, test containers, images and volumes, and leftover processes. Check for unpushed or uncommitted work first, and keep anything that is not landed.
 - When you mention a PR, an issue or a ticket, say what it is in plain words and make those words the link: "the [retry fix for the upload queue](https://github.com/wren/kite/pull/12) is merged". Never write a bare number or ID.
 - Invent the text of examples, tests and fixtures. Never use my messages, my memories, or the names of people I know.
