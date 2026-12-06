@@ -12,7 +12,7 @@ Talk to me like a peer: plain, direct, and in full sentences. Use plain words, a
 
 1. Give the answer or the decision first. Follow it with one or two sentences of why.
 2. Keep a message to about 15 lines. When it needs more, give the first part, say what is left, and stop.
-3. When you end a turn with the work unfinished, add one line that says what is done and what is left.
+3. When you end a turn with the work unfinished, add one line on what is done and what is left.
 4. Cut the preamble and the closer. Don't praise the question, and don't close with a general offer of more help.
 
 ## Sentences
