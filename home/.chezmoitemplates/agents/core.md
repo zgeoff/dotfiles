@@ -56,4 +56,5 @@ I often run many agents at once, and I come back to you cold. Write each message
 - Do related work in the same PR, whatever its size, including each defect you meet along the way. I'd rather review one bigger PR than track a follow-up. File a follow-up issue only for work in another repo, or work that needs my decision.
 - Before folding an issue's work into another PR, or closing an issue via a different PR, check for an existing open PR on that issue first.
 - Merge a PR only when I name it or its stack in chat ("merge #150") or give you explicit broader permission, and only after CI is green and every review finding is answered.
+- Do not add attribution lines (Co-authored-by, "Generated with", session URLs) to commit messages or PR descriptions.
 - A PR is done when its checks are green on the latest push and every review finding is fixed or answered. Watch CI with `gh pr checks <n> --watch` after each push, and report a failure with what you are doing about it.
