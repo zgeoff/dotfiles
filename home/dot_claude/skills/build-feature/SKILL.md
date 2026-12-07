@@ -39,6 +39,7 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 | `prNumber` | number | none | An existing PR to push to and mark ready, in place of a new one. Pass it to each later run of a split job. |
 | `verifyCommands` | string[] | none | Shell commands that check the whole repo, such as a full build, for a change that crosses packages. The run gets each one green before its last commit. |
 | `review` | `'none'`, `'codex'` or `'opus'` | `'none'` | Who reviews the diff before the PR opens. See the next table. |
+| `builderModel` | `'haiku'`, `'sonnet'`, `'opus'` or `'fable'` | `'sonnet'` | The model that writes the code: the implement agent, the review fixer and the CI fixer. Every other agent keeps its own model. Pass another model only when the user names it. |
 | `resumeNotes` | string | none | Lines for a [resumed run](#resume-a-run), such as the fix you made. |
 | `resumeFrom` | `'implement'`, `'review'`, `'doc-check'`, `'open-pr'`, `'watch-ci'` or `'verify'` | none | The first stage whose prompts get `resumeNotes`. Required with `resumeNotes`. |
 
