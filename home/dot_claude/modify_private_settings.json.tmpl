@@ -6,8 +6,8 @@
 # On every machine, chezmoi adds AskUserQuestion and Artifact to permissions.deny.
 # On every machine, chezmoi turns off the skills the Cloudflare MCP server serves, and
 # keeps its tools: skillOverrides names each skill, so add a skill Cloudflare ships later.
-# skillListingBudgetFraction gives the skill list 2% of the context window, up from 1%,
-# so that no skill loses its description.
+# skillListingBudgetFraction gives the skill list 2% of the context window, up from 1%.
+# A list over that budget still loses descriptions: /doctor reports what the list costs.
 # On a personal machine, chezmoi adds the op-mint allow rules, removes the GitHub
 # token and key overrides from env, and owns autoMode in full: edit
 # .chezmoitemplates/claude/automode.json.age with `chezmoi decrypt`/`chezmoi encrypt`,

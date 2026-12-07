@@ -246,15 +246,34 @@ test('it turns off the Cloudflare skills and keeps a skill override the machine 
   const live = { skillOverrides: { 'heron:nest': 'name-only', 'cloudflare:wrangler': 'on' } };
 
   const result = await ctx.applySettings(live, { personal: false, decrypted: {} });
-  const overrides = JSON.parse(result.stdout.toString()).skillOverrides;
 
-  expect({
-    kept: overrides['heron:nest'],
-    wrangler: overrides['cloudflare:wrangler'],
-    cloudflareOff: Object.entries(overrides).filter(
-      ([name, state]) => name.startsWith('cloudflare:') && state === 'off',
-    ).length,
-  }).toStrictEqual({ kept: 'name-only', wrangler: 'off', cloudflareOff: 24 });
+  expect(JSON.parse(result.stdout.toString()).skillOverrides).toStrictEqual({
+    'heron:nest': 'name-only',
+    'cloudflare:agents-sdk': 'off',
+    'cloudflare:artifacts': 'off',
+    'cloudflare:basin': 'off',
+    'cloudflare:cf-cli': 'off',
+    'cloudflare:cloudflare': 'off',
+    'cloudflare:cloudflare-app-bootstrap': 'off',
+    'cloudflare:cloudflare-email-service': 'off',
+    'cloudflare:cloudflare-one': 'off',
+    'cloudflare:cloudflare-one-migrations': 'off',
+    'cloudflare:durable-objects': 'off',
+    'cloudflare:flagship': 'off',
+    'cloudflare:frameworks-on-cloudflare': 'off',
+    'cloudflare:gateway-workers': 'off',
+    'cloudflare:k2': 'off',
+    'cloudflare:nextjs-on-cloudflare': 'off',
+    'cloudflare:sandbox-migrate-to-next': 'off',
+    'cloudflare:sandbox-next': 'off',
+    'cloudflare:sandbox-stable': 'off',
+    'cloudflare:turnstile-spin': 'off',
+    'cloudflare:web-perf': 'off',
+    'cloudflare:workers-best-practices': 'off',
+    'cloudflare:workers-development': 'off',
+    'cloudflare:workers-profiling': 'off',
+    'cloudflare:wrangler': 'off',
+  });
 });
 
 test('it gives the skill list 2% of the context window on every machine', async () => {
