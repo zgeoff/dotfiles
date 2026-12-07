@@ -1195,48 +1195,103 @@ test('it only deslops, in a second CI fix, the doc that the first CI fix added',
   });
 });
 
-// Each row gives the number of doc files in each folder, in the scout's order,
-// and how many folders no layout of that many groups keeps whole.
-test.each([
-  { folders: [10, 11, 10, 14], count: 3, split: 0 },
-  { folders: [15, 15, 15], count: 3, split: 0 },
-  { folders: [11, 11, 11, 12], count: 3, split: 1 },
-  { folders: [9, 8, 7, 6, 5, 5], count: 2, split: 0 },
-  { folders: [6, 6, 6, 6, 6, 5, 5], count: 2, split: 1 },
-  { folders: [8, 8, 8, 8, 8], count: 2, split: 1 },
-  { folders: [45, 5], count: 3, split: 1 },
-  { folders: [21, 13, 13, 13], count: 3, split: 1 },
-  { folders: [1, 21], count: 2, split: 1 },
-  { folders: [7, 7, 7], count: 2, split: 0 },
-])('it reads folders of $folders doc files in $count groups of 20 or fewer, and splits $split', async ({ folders, count, split }) => {
+/**
+ * Runs the doc check on folders of these numbers of doc files, in the scout's
+ * order, and returns the doc files with the paths each fixing agent got.
+ */
+async function groupFolders(folders) {
   const docFiles = folders.flatMap((size, folder) =>
     Array.from({ length: size }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/folder-${folder}/page-${i}.md` })),
   );
-
   const run = await stageRun({ scan: { ...docScan, docFiles } });
-
   const groups = run.calls.filter((c) => c.label.endsWith('-deslop')).map((c) => listedFiles(c.prompt).map((f) => f.path));
-  const groupsHolding = (folder) => groups.filter((group) => group.some((path) => path.includes(`/folder-${folder}/`)));
-  expect({
-    count: groups.length,
-    overTwenty: groups.filter((group) => group.length > 20),
-    files: groups.flat().sort(),
-    split: folders.filter((_, folder) => groupsHolding(folder).length > 1).length,
-  }).toStrictEqual({ count, overTwenty: [], files: docFiles.map((f) => f.path).sort(), split });
-});
+  return { docFiles, groups };
+}
 
-test('it keeps each folder whole when the folders fit the fewest groups', async () => {
-  const docFiles = [10, 11, 10, 14].flatMap((count, folder) =>
-    Array.from({ length: count }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/folder-${folder}/page-${i}.md` })),
+// The folders of 20 or fewer files whose files reached more than one group.
+const splitFolders = (folders, groups) =>
+  folders.flatMap((size, folder) =>
+    size <= 20 && groups.filter((group) => group.some((path) => path.includes(`/folder-${folder}/`))).length > 1 ? [`folder-${folder}`] : [],
   );
 
-  const run = await stageRun({ scan: { ...docScan, docFiles } });
+// 51 folders of 6 to 11 doc files.
+const manyFolders = [
+  9, 6, 8, 9, 11, 9, 7, 10, 7, 6, 7, 9, 8, 11, 8, 8, 6, 11, 7, 7, 10, 8, 6, 10, 6, 10, 9, 7, 10, 11, 9, 11, 10, 9, 9, 6, 8, 9, 6, 6, 10, 7, 7, 11, 8,
+  6, 9, 7, 8, 7, 6,
+];
+
+// Each row gives the number of doc files in each folder, in the scout's order.
+test.each([
+  { folders: [10, 11, 10, 14] },
+  { folders: [15, 15, 15] },
+  { folders: [11, 11, 11, 12] },
+  { folders: [9, 8, 7, 6, 5, 5] },
+  { folders: [6, 6, 6, 6, 6, 5, 5] },
+  { folders: [8, 8, 8, 8, 8] },
+  { folders: [45, 5] },
+  { folders: [21, 13, 13, 13] },
+  { folders: [1, 21] },
+  { folders: [7, 7, 7] },
+  { folders: [12, 11, 12, 11, 12, 11, 12, 11, 12, 11, 12, 11] },
+  { folders: [12, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9] },
+  { folders: manyFolders },
+])('it reads folders of $folders doc files in groups of 20 or fewer, and splits no folder of 20 or fewer', async ({ folders }) => {
+  const { docFiles, groups } = await groupFolders(folders);
+
+  expect({
+    split: splitFolders(folders, groups),
+    overTwenty: groups.filter((group) => group.length > 20),
+    files: groups.flat().sort(),
+  }).toStrictEqual({ split: [], overTwenty: [], files: docFiles.map((f) => f.path).sort() });
+});
+
+// Each row gives the number of doc files in each folder, and in each group the rule makes of them.
+test.each([
+  { folders: [10, 11, 10, 14], sizes: [14, 11, 20] },
+  { folders: [11, 11, 11, 12], sizes: [12, 11, 11, 11] },
+  { folders: [9, 8, 7, 6, 5, 5], sizes: [17, 18, 5] },
+  { folders: [8, 8, 8, 8, 8], sizes: [16, 16, 8] },
+  { folders: [7, 7, 7], sizes: [14, 7] },
+])('it places each folder of $folders doc files, largest first, in the first group with room for all of it', async ({ folders, sizes }) => {
+  const { groups } = await groupFolders(folders);
+
+  expect(groups.map((group) => group.length)).toStrictEqual(sizes);
+});
+
+test('it cuts a folder of 45 doc files into groups of 20, 20 and 5', async () => {
+  const { docFiles, groups } = await groupFolders([45]);
+
+  const paths = docFiles.map((f) => f.path);
+  expect(groups).toStrictEqual([paths.slice(0, 20), paths.slice(20, 40), paths.slice(40)]);
+});
+
+// Each row's first folder is larger than one group, so its last chunk is smaller than 20.
+test.each([
+  { folders: [45, 5], sizes: [20, 20, 10] },
+  { folders: [21, 13, 13, 13], sizes: [20, 14, 13, 13] },
+  { folders: [1, 21], sizes: [20, 2] },
+])('it places the last chunk of the large folder of $folders like a folder', async ({ folders, sizes }) => {
+  const { groups } = await groupFolders(folders);
+
+  expect(groups.map((group) => group.length)).toStrictEqual(sizes);
+});
+
+test('it lists the folders of each group, largest folder first', async () => {
+  const { groups } = await groupFolders([10, 11, 10, 14]);
 
   const folderOf = (path) => path.split('/').at(-2);
-  const groups = run.calls
-    .filter((c) => c.label.endsWith('-deslop'))
-    .map((c) => [...new Set(listedFiles(c.prompt).map((f) => folderOf(f.path)))]);
-  expect(groups).toStrictEqual([['folder-3'], ['folder-1'], ['folder-0', 'folder-2']]);
+  expect(groups.map((group) => [...new Set(group.map(folderOf))])).toStrictEqual([['folder-3'], ['folder-1'], ['folder-0', 'folder-2']]);
+});
+
+test('it lists the doc files of each group in the scout\'s order', async () => {
+  const note = { ...quotaDoc, path: '/repo/docs/notes/page.md' };
+  const docFiles = Array.from({ length: 24 }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/${i % 2 === 0 ? 'guides' : 'runbooks'}/page-${i}.md` }));
+
+  const run = await stageRun({ scan: { ...docScan, docFiles: [note, ...docFiles] } });
+
+  const groups = run.calls.filter((c) => c.label.endsWith('-deslop')).map((c) => listedFiles(c.prompt).map((f) => f.path));
+  const paths = docFiles.map((f) => f.path);
+  expect(groups).toStrictEqual([[note.path, ...paths.filter((_, i) => i % 2 === 0)], paths.filter((_, i) => i % 2 === 1)]);
 });
 
 test('it gives each answer writer the doc files of its group\'s reader, and each of 45 docs to one group', async () => {
@@ -1297,23 +1352,4 @@ test('it gives each doc of a CI fix that changes 30 read docs and adds 30 to one
     coldRead: [added.slice(0, 20), added.slice(20)],
     deslopped: [changed.slice(0, 20), changed.slice(20)],
   });
-});
-
-test('it groups 51 folders of 6 to 11 doc files, which have too many layouts to try them all, within the test timeout', async () => {
-  const folders = [
-    9, 6, 8, 9, 11, 9, 7, 10, 7, 6, 7, 9, 8, 11, 8, 8, 6, 11, 7, 7, 10, 8, 6, 10, 6, 10, 9, 7, 10, 11, 9, 11, 10, 9, 9, 6, 8, 9, 6, 6, 10, 7, 7, 11,
-    8, 6, 9, 7, 8, 7, 6,
-  ];
-  const docFiles = folders.flatMap((size, folder) =>
-    Array.from({ length: size }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/folder-${folder}/page-${i}.md` })),
-  );
-
-  const run = await stageRun({ scan: { ...docScan, docFiles } });
-
-  const groups = run.calls.filter((c) => c.label.endsWith('-deslop')).map((c) => listedFiles(c.prompt).map((f) => f.path));
-  expect({
-    count: groups.length,
-    overTwenty: groups.filter((group) => group.length > 20),
-    files: groups.flat().sort(),
-  }).toStrictEqual({ count: 21, overTwenty: [], files: docFiles.map((f) => f.path).sort() });
 });
