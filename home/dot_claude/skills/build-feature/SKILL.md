@@ -53,7 +53,7 @@ Pass `review: 'codex'` when the change needs a local review under the "Building 
 
 The run's agents read each repo's own AGENTS.md and CLAUDE.md for its setup, such as the dependency install and the test services. When they can't find a step the repo needs, add it to that repo's AGENTS.md.
 
-When the branch changes a doc or a skill file, as the repo's docs checks count them, fresh agents cold-read and deslop them before the PR opens. The run ticks the Deslop and Cold read lines in the PR body when the repo's PR template has them. When a later commit changes a doc, one agent deslops what changed, and the Deslop line moves to its commit.
+When the branch changes a doc or a skill file, as the repo's docs checks count them, fresh agents cold-read and deslop them before the PR opens. The run reads a change of more than 20 doc files in groups of 20 or fewer. The run ticks the Deslop and Cold read lines in the PR body when the repo's PR template has them. When a later commit changes a doc, one agent deslops what changed, and the Deslop line moves to its commit.
 
 When the repo has a verify skill, the agent that builds the change verifies it before its last commit, as that skill says. The run publishes the verify report once the PR is open, before it watches CI. The agent that publishes checks again only the verdicts the skill marks stale, such as after a rebase. Each fixer checks again what its fix touches. The CI fixer publishes the report again, and so does the run after a doc commit that follows a CI fix. The reviewer raises no finding about the published report, which is not in the diff.
 
@@ -66,7 +66,7 @@ The run fixes blocking review findings for up to 2 rounds, then red CI for up to
 | `ready` | Hand the user the PR link. The PR is open and CI is green. |
 | `review-blocked` | The run opened no PR, and left a `prNumber` PR unchanged. Fix each finding in `outstandingFindings` in the worktree. Then open the PR, or push to the `prNumber` PR and mark it ready, and watch CI until it is green. Never move a finding to a follow-up because the run hit its round limit. |
 | `ci-failed` | Fix each check in `failures` in this PR, in the worktree, push, and watch CI until it is green. |
-| `blocked` | Read `reason`, or the run's transcript in `/workflows` when it has none. Fix the cause, then [resume the run](#resume-a-run). When `stage` is `doc-check` and `reason` names the cap of 20 doc files, run the deslop and cold-read skills on them yourself. |
+| `blocked` | Read `reason`, or the run's transcript in `/workflows` when it has none. Fix the cause, then [resume the run](#resume-a-run). |
 | `failed` | Read `stage` for the stage whose agent died. [Resume the run](#resume-a-run). When the same stage dies again, tell the user. |
 
 Then act on each of these fields that the result holds:
