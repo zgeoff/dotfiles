@@ -1001,9 +1001,8 @@ const docRuleLine = `The doc rule, which decides which files count as doc or ski
  * commits. A doc file the run has read gets a deslop again, and the Deslop
  * tick moves to that commit. A rebase rewrote every commit, so both ticks
  * move to their copies. A doc file the push deleted has no text left to read
- * or deslop, so it gets neither, as in the first doc check of a
- * deletion-only branch. Returns `{ stop }` with the run's result, or
- * `{ pushed }`.
+ * or deslop, so it gets neither and moves no tick. Returns `{ stop }` with
+ * the run's result, or `{ pushed }`.
  */
 async function followDocChanges(docFilesChanged, rebased, tag, docFilesDeleted) {
   // An agent can list a file it deleted as changed, and a cold reader of a

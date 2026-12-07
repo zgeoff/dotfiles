@@ -1195,17 +1195,14 @@ test('it only deslops, in a second CI fix, the doc that the first CI fix added',
   });
 });
 
-const redThenGreen = [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'a link is broken' }] }, { conclusion: 'green', failures: [] }];
-const docAgents = (run) => run.labels.filter((label) => /cold-read|cold-answers|deslop|retick/.test(label));
-
 test('it starts no cold reader for a doc that a CI fix deletes, and ends ready', async () => {
   const run = await stageRun({
     scan: docScan,
-    ci: redThenGreen,
+    ci: [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'a link is broken' }] }, { conclusion: 'green', failures: [] }],
     fix: () => ({ status: 'done', summary: 'Removed the stale page.', docFilesChanged: [limitsDoc.path], docFilesDeleted: [limitsDoc.path] }),
   });
 
-  expect({ status: run.result.status, docAgents: docAgents(run), ticks: run.result.docCheck.ticks }).toStrictEqual({
+  expect({ status: run.result.status, docAgents: run.labels.filter((label) => /cold-read|cold-answers|deslop|retick/.test(label)), ticks: run.result.docCheck.ticks }).toStrictEqual({
     status: 'ready',
     docAgents: ['cold-read', 'cold-answers', 'deslop'],
     ticks: { deslop: 'sha-deslop', coldRead: 'read-deslop' },
@@ -1215,27 +1212,27 @@ test('it starts no cold reader for a doc that a CI fix deletes, and ends ready',
 test('it starts no deslop agent for a doc that a CI fix deletes after its cold read', async () => {
   const run = await stageRun({
     scan: docScan,
-    ci: redThenGreen,
+    ci: [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'a link is broken' }] }, { conclusion: 'green', failures: [] }],
     fix: () => ({ status: 'done', summary: 'Removed the page.', docFilesChanged: [quotaDoc.path], docFilesDeleted: [quotaDoc.path] }),
   });
 
-  expect({ status: run.result.status, docAgents: docAgents(run) }).toStrictEqual({ status: 'ready', docAgents: ['cold-read', 'cold-answers', 'deslop'] });
+  expect({ status: run.result.status, docAgents: run.labels.filter((label) => /cold-read|cold-answers|deslop|retick/.test(label)) }).toStrictEqual({ status: 'ready', docAgents: ['cold-read', 'cold-answers', 'deslop'] });
 });
 
 test('it ends ready when a CI fix deletes a doc in a repo with no deslop or cold-read skill', async () => {
   const run = await stageRun({
     scan: { ...plainScan, coldReadSkillDir: '', deslopSkillDir: '' },
-    ci: redThenGreen,
+    ci: [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'a link is broken' }] }, { conclusion: 'green', failures: [] }],
     fix: () => ({ status: 'done', summary: 'Removed the stale page.', docFilesChanged: [limitsDoc.path], docFilesDeleted: [limitsDoc.path] }),
   });
 
-  expect({ status: run.result.status, docAgents: docAgents(run) }).toStrictEqual({ status: 'ready', docAgents: [] });
+  expect({ status: run.result.status, docAgents: run.labels.filter((label) => /cold-read|cold-answers|deslop|retick/.test(label)) }).toStrictEqual({ status: 'ready', docAgents: [] });
 });
 
 test('it still cold-reads the doc a CI fix adds when the same fix deletes another', async () => {
   const run = await stageRun({
     scan: docScan,
-    ci: redThenGreen,
+    ci: [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'a link is broken' }] }, { conclusion: 'green', failures: [] }],
     fix: () => ({ status: 'done', summary: 'Moved the page.', docFilesChanged: [limitsDoc.path], docFilesDeleted: ['/repo/.worktrees/quota-check/docs/old.md'] }),
   });
 
@@ -1243,14 +1240,17 @@ test('it still cold-reads the doc a CI fix adds when the same fix deletes anothe
 });
 
 test('it asks the CI fixer to list a deleted doc apart from the docs that still exist', async () => {
-  const run = await stageRun({ ci: redThenGreen });
+  const run = await stageRun({ ci: [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'a link is broken' }] }, { conclusion: 'green', failures: [] }] });
 
   const fixer = run.calls.find((c) => c.label === 'fix-ci-1');
-  expect(fixer.prompt).toContain(
-    'Return docFilesChanged for your commits: list only the files that still exist after them, and never one you deleted. Return each doc or skill file your commits deleted in docFilesDeleted.',
-  );
-  expect(fixer.opts.schema.properties.docFilesChanged.description).toContain('and that still exists after them');
-  expect(fixer.opts.schema.properties.docFilesDeleted.type).toBe('array');
+  const { docFilesChanged, docFilesDeleted } = fixer.opts.schema.properties;
+  expect({ prompt: fixer.prompt, changed: docFilesChanged.description, deleted: docFilesDeleted.type }).toStrictEqual({
+    prompt: expect.stringContaining(
+      'Return docFilesChanged for your commits: list only the files that still exist after them, and never one you deleted. Return each doc or skill file your commits deleted in docFilesDeleted.',
+    ),
+    changed: expect.stringContaining('and that still exists after them'),
+    deleted: 'array',
+  });
 });
 
 /**
@@ -1280,20 +1280,20 @@ const manyFolders = [
 
 // Each row gives the number of doc files in each folder, in the scout's order.
 test.each([
-  { folders: [10, 11, 10, 14] },
-  { folders: [15, 15, 15] },
-  { folders: [11, 11, 11, 12] },
-  { folders: [9, 8, 7, 6, 5, 5] },
-  { folders: [6, 6, 6, 6, 6, 5, 5] },
-  { folders: [8, 8, 8, 8, 8] },
-  { folders: [45, 5] },
-  { folders: [21, 13, 13, 13] },
-  { folders: [1, 21] },
-  { folders: [7, 7, 7] },
-  { folders: [12, 11, 12, 11, 12, 11, 12, 11, 12, 11, 12, 11] },
-  { folders: [12, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9] },
-  { folders: manyFolders },
-])('it reads folders of $folders doc files in groups of 20 or fewer, and splits no folder of 20 or fewer', async ({ folders }) => {
+  { layout: 'four folders of 10 to 14', folders: [10, 11, 10, 14] },
+  { layout: 'three folders of 15', folders: [15, 15, 15] },
+  { layout: 'three folders of 11 and one of 12', folders: [11, 11, 11, 12] },
+  { layout: 'six folders of 5 to 9', folders: [9, 8, 7, 6, 5, 5] },
+  { layout: 'five folders of 6 and two of 5', folders: [6, 6, 6, 6, 6, 5, 5] },
+  { layout: 'five folders of 8', folders: [8, 8, 8, 8, 8] },
+  { layout: 'a folder of 45 and one of 5', folders: [45, 5] },
+  { layout: 'a folder of 21 and three of 13', folders: [21, 13, 13, 13] },
+  { layout: 'a folder of 1 and one of 21', folders: [1, 21] },
+  { layout: 'three folders of 7', folders: [7, 7, 7] },
+  { layout: 'twelve folders of 11 or 12', folders: [12, 11, 12, 11, 12, 11, 12, 11, 12, 11, 12, 11] },
+  { layout: 'a folder of 12 and eleven of 9', folders: [12, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9] },
+  { layout: '51 folders of 6 to 11', folders: manyFolders },
+])('it reads $layout doc files in groups of 20 or fewer, and splits no folder of 20 or fewer', async ({ folders }) => {
   const { docFiles, groups } = await groupFolders(folders);
 
   expect({
