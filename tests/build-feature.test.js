@@ -919,6 +919,10 @@ describe('build-feature models', () => {
   test('an unknown builderModel stops the run at its argument check', async () => {
     await expect(dryRun({}, null, { builderModel: 'gpt' })).rejects.toThrow('builderModel must be one of haiku, sonnet, opus, fable');
   });
+
+  test.each(['', null, false, 0])('builderModel %p stops the run at its argument check', async (builderModel) => {
+    await expect(dryRun({}, null, { builderModel })).rejects.toThrow('builderModel must be one of');
+  });
 });
 
 describe('build-feature resume', () => {

@@ -61,7 +61,7 @@ const base = parsedArgs.base || 'main';
 const reviewer = parsedArgs.review || 'none';
 // The model that writes code: the implement agent, the review fixer and the CI fixer.
 const BUILDER_MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
-const builderModel = parsedArgs.builderModel || 'sonnet';
+const builderModel = parsedArgs.builderModel === undefined ? 'sonnet' : parsedArgs.builderModel;
 
 if (!BUILDER_MODELS.includes(builderModel)) {
   throw new Error(`build-feature: builderModel must be one of ${BUILDER_MODELS.join(', ')}, got ${JSON.stringify(builderModel)}`);
