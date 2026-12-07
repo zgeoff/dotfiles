@@ -1298,3 +1298,22 @@ test('it gives each doc of a CI fix that changes 30 read docs and adds 30 to one
     deslopped: [changed.slice(0, 20), changed.slice(20)],
   });
 });
+
+test('it groups 51 folders of 6 to 11 doc files, which have too many layouts to try them all, within the test timeout', async () => {
+  const folders = [
+    9, 6, 8, 9, 11, 9, 7, 10, 7, 6, 7, 9, 8, 11, 8, 8, 6, 11, 7, 7, 10, 8, 6, 10, 6, 10, 9, 7, 10, 11, 9, 11, 10, 9, 9, 6, 8, 9, 6, 6, 10, 7, 7, 11,
+    8, 6, 9, 7, 8, 7, 6,
+  ];
+  const docFiles = folders.flatMap((size, folder) =>
+    Array.from({ length: size }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/folder-${folder}/page-${i}.md` })),
+  );
+
+  const run = await stageRun({ scan: { ...docScan, docFiles } });
+
+  const groups = run.calls.filter((c) => c.label.endsWith('-deslop')).map((c) => listedFiles(c.prompt).map((f) => f.path));
+  expect({
+    count: groups.length,
+    overTwenty: groups.filter((group) => group.length > 20),
+    files: groups.flat().sort(),
+  }).toStrictEqual({ count: 21, overTwenty: [], files: docFiles.map((f) => f.path).sort() });
+});
