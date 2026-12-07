@@ -320,7 +320,14 @@ const RETICK_SCHEMA = {
 const DOC_FILES_CHANGED = {
   type: 'array',
   items: { type: 'string' },
-  description: 'Each doc or skill file, by the doc rule in the prompt, that your commits changed, as an absolute path',
+  description:
+    'Each doc or skill file, by the doc rule in the prompt, that your commits changed and that still exists after them, as an absolute path. Never a file you deleted',
+};
+
+const DOC_FILES_DELETED = {
+  type: 'array',
+  items: { type: 'string' },
+  description: 'Each doc or skill file, by the same rule, that your commits deleted, as an absolute path',
 };
 
 const PUBLISH_SCHEMA = {
@@ -340,6 +347,7 @@ const CI_FIX_SCHEMA = {
   properties: {
     ...FIX_SCHEMA.properties,
     docFilesChanged: DOC_FILES_CHANGED,
+    docFilesDeleted: DOC_FILES_DELETED,
     verifyPublish: {
       ...PUBLISH_SCHEMA,
       description: 'Only when the repo has a verify skill: how your last publish of the verify report went',
@@ -992,11 +1000,16 @@ const docRuleLine = `The doc rule, which decides which files count as doc or ski
  * has read gets the whole doc check, and both ticks move to that check's
  * commits. A doc file the run has read gets a deslop again, and the Deslop
  * tick moves to that commit. A rebase rewrote every commit, so both ticks
- * move to their copies. Returns `{ stop }` with the run's result, or
+ * move to their copies. A doc file the push deleted has no text left to read
+ * or deslop, so it gets neither, as in the first doc check of a
+ * deletion-only branch. Returns `{ stop }` with the run's result, or
  * `{ pushed }`.
  */
-async function followDocChanges(docFilesChanged, rebased, tag) {
-  const paths = docFilesChanged || [];
+async function followDocChanges(docFilesChanged, rebased, tag, docFilesDeleted) {
+  // An agent can list a file it deleted as changed, and a cold reader of a
+  // missing file returns no report.
+  const deleted = new Set(docFilesDeleted || []);
+  const paths = (docFilesChanged || []).filter((path) => !deleted.has(path));
   const halt = (status, reason) => ({ stop: { status, stage: 'doc-check', branch, worktree, pr: pr.url, reason, ...extras() } });
   if (paths.length > 0 && !docSkillsFound)
     return halt('blocked', 'a later commit changes doc files, but the scout found no deslop or cold-read skill');
@@ -1174,7 +1187,7 @@ For every other failure, commit the fixes (hooks must pass) and push to the exis
 ${DOC_CHECK_AFTER_FIX}
 
 ${docRuleLine}
-Return docFilesChanged for your commits.${notes()}`,
+Return docFilesChanged for your commits: list only the files that still exist after them, and never one you deleted. Return each doc or skill file your commits deleted in docFilesDeleted.${notes()}`,
     {
       label: `fix-ci-${round + 1}`,
       model: builderModel,
@@ -1202,7 +1215,7 @@ Return docFilesChanged for your commits.${notes()}`,
     recordPublish(fix.verifyPublish || { ok: false, reason: 'the CI fixer did not say whether it published the report' }, 'the CI fixer');
   }
   const rebased = ci.failures.some((f) => f.check === 'merge-conflict');
-  const followed = await followDocChanges(fix.docFilesChanged, rebased, `ci-${round + 1}`);
+  const followed = await followDocChanges(fix.docFilesChanged, rebased, `ci-${round + 1}`, fix.docFilesDeleted);
   if (followed.stop) return { stop: { ...followed.stop, rebaseConflicts } };
   // A doc commit after the fixer's publish leaves the report a commit behind.
   if (followed.pushed && scan.verifySkill) await publishReport(`publish-verify-ci-${round + 1}`, 'Watch CI');

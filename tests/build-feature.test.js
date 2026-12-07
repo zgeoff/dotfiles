@@ -1195,6 +1195,64 @@ test('it only deslops, in a second CI fix, the doc that the first CI fix added',
   });
 });
 
+const redThenGreen = [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'a link is broken' }] }, { conclusion: 'green', failures: [] }];
+const docAgents = (run) => run.labels.filter((label) => /cold-read|cold-answers|deslop|retick/.test(label));
+
+test('it starts no cold reader for a doc that a CI fix deletes, and ends ready', async () => {
+  const run = await stageRun({
+    scan: docScan,
+    ci: redThenGreen,
+    fix: () => ({ status: 'done', summary: 'Removed the stale page.', docFilesChanged: [limitsDoc.path], docFilesDeleted: [limitsDoc.path] }),
+  });
+
+  expect({ status: run.result.status, docAgents: docAgents(run), ticks: run.result.docCheck.ticks }).toStrictEqual({
+    status: 'ready',
+    docAgents: ['cold-read', 'cold-answers', 'deslop'],
+    ticks: { deslop: 'sha-deslop', coldRead: 'read-deslop' },
+  });
+});
+
+test('it starts no deslop agent for a doc that a CI fix deletes after its cold read', async () => {
+  const run = await stageRun({
+    scan: docScan,
+    ci: redThenGreen,
+    fix: () => ({ status: 'done', summary: 'Removed the page.', docFilesChanged: [quotaDoc.path], docFilesDeleted: [quotaDoc.path] }),
+  });
+
+  expect({ status: run.result.status, docAgents: docAgents(run) }).toStrictEqual({ status: 'ready', docAgents: ['cold-read', 'cold-answers', 'deslop'] });
+});
+
+test('it ends ready when a CI fix deletes a doc in a repo with no deslop or cold-read skill', async () => {
+  const run = await stageRun({
+    scan: { ...plainScan, coldReadSkillDir: '', deslopSkillDir: '' },
+    ci: redThenGreen,
+    fix: () => ({ status: 'done', summary: 'Removed the stale page.', docFilesChanged: [limitsDoc.path], docFilesDeleted: [limitsDoc.path] }),
+  });
+
+  expect({ status: run.result.status, docAgents: docAgents(run) }).toStrictEqual({ status: 'ready', docAgents: [] });
+});
+
+test('it still cold-reads the doc a CI fix adds when the same fix deletes another', async () => {
+  const run = await stageRun({
+    scan: docScan,
+    ci: redThenGreen,
+    fix: () => ({ status: 'done', summary: 'Moved the page.', docFilesChanged: [limitsDoc.path], docFilesDeleted: ['/repo/.worktrees/quota-check/docs/old.md'] }),
+  });
+
+  expect(listedFiles(run.prompt('ci-1-deslop')).map((f) => f.path)).toStrictEqual([limitsDoc.path]);
+});
+
+test('it asks the CI fixer to list a deleted doc apart from the docs that still exist', async () => {
+  const run = await stageRun({ ci: redThenGreen });
+
+  const fixer = run.calls.find((c) => c.label === 'fix-ci-1');
+  expect(fixer.prompt).toContain(
+    'Return docFilesChanged for your commits: list only the files that still exist after them, and never one you deleted. Return each doc or skill file your commits deleted in docFilesDeleted.',
+  );
+  expect(fixer.opts.schema.properties.docFilesChanged.description).toContain('and that still exists after them');
+  expect(fixer.opts.schema.properties.docFilesDeleted.type).toBe('array');
+});
+
 /**
  * Runs the doc check on folders of these numbers of doc files, in the scout's
  * order, and returns the doc files with the paths each fixing agent got.
