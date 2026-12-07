@@ -1,19 +1,18 @@
 export const meta = {
   name: 'build-feature',
   description:
-    'Implement an agreed feature plan: sonnet builds on a worktree branch, Codex or Opus reviews the diff when asked, one fresh agent cold-reads the changed docs and one more fixes and deslops them, a PR opens once clean, the repo verify steps publish their report, haiku watches CI, with bounded fix loops at each gate',
+    'Implement an agreed feature plan: the builder model (sonnet by default) builds on a worktree branch, Codex or Opus reviews the diff when asked, one fresh agent cold-reads the changed docs and one more fixes and deslops them, a PR opens once clean, the repo verify steps publish their report, haiku watches CI, with bounded fix loops at each gate',
   whenToUse:
-    'After a feature plan has been agreed interactively. Load the build-feature skill first; it documents the args. Pass args: { plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], review?: "none" | "codex" | "opus", resumeNotes?: string, resumeFrom?: "implement" | "review" | "doc-check" | "open-pr" | "watch-ci" | "verify" }. A run cannot pause for conversation, so bake every decision into the plan. Returns the PR URL on success, or a failure report with the branch left in place.',
+    'After a feature plan has been agreed interactively. Load the build-feature skill first; it documents the args. Pass args: { plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], review?: "none" | "codex" | "opus", builderModel?: "haiku" | "sonnet" | "opus" | "fable", resumeNotes?: string, resumeFrom?: "implement" | "review" | "doc-check" | "open-pr" | "watch-ci" | "verify" }. A run cannot pause for conversation, so bake every decision into the plan. Returns the PR URL on success, or a failure report with the branch left in place.',
   phases: [
     {
       title: 'Implement',
-      detail: 'sonnet implements the plan in a worktree',
-      model: 'sonnet',
+      detail: 'the builder model (sonnet unless builderModel names another) implements the plan in a worktree',
     },
     {
       title: 'Review',
       detail:
-        'Skipped when review is "none"; otherwise haiku gets a Codex review (Opus fallback) of the diff and sonnet fixes blocking findings (max 2 rounds)',
+        'Skipped when review is "none"; otherwise haiku gets a Codex review (Opus fallback) of the diff and the builder model fixes blocking findings (max 2 rounds)',
     },
     {
       title: 'Doc check',
@@ -34,7 +33,7 @@ export const meta = {
     },
     {
       title: 'Watch CI',
-      detail: 'haiku watches checks and reticks the PR body; sonnet fixes red CI (max 2 rounds)',
+      detail: 'haiku watches checks and reticks the PR body; the builder model fixes red CI (max 2 rounds)',
       model: 'haiku',
     },
   ],
@@ -53,13 +52,20 @@ const parsedArgs = typeof args === 'string' ? JSON.parse(args) : args;
 
 if (!parsedArgs || !parsedArgs.plan || !parsedArgs.branch) {
   throw new Error(
-    'build-feature requires args: { plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], review?: "none" | "codex" | "opus", resumeNotes?: string, resumeFrom?: string }',
+    'build-feature requires args: { plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], review?: "none" | "codex" | "opus", builderModel?: "haiku" | "sonnet" | "opus" | "fable", resumeNotes?: string, resumeFrom?: string }',
   );
 }
 
 const { plan, branch, issue, prNumber, verifyCommands, resumeNotes, resumeFrom } = parsedArgs;
 const base = parsedArgs.base || 'main';
 const reviewer = parsedArgs.review || 'none';
+// The model that writes code: the implement agent, the review fixer and the CI fixer.
+const BUILDER_MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
+const builderModel = parsedArgs.builderModel || 'sonnet';
+
+if (!BUILDER_MODELS.includes(builderModel)) {
+  throw new Error(`build-feature: builderModel must be one of ${BUILDER_MODELS.join(', ')}, got ${JSON.stringify(builderModel)}`);
+}
 
 if (reviewer !== 'none' && reviewer !== 'codex' && reviewer !== 'opus') {
   throw new Error(`build-feature: review must be "none", "codex" or "opus", got ${JSON.stringify(reviewer)}`);
@@ -540,7 +546,7 @@ async function runReviewGate() {
     log(`Review round ${round}: ${blocking.length} blocking finding(s), dispatching fixer`);
     const fix = await agent(buildReviewFixPrompt(blocking), {
       label: `fix-review-${round}`,
-      model: 'sonnet',
+      model: builderModel,
       schema: FIX_SCHEMA,
       phase: 'Review',
     });
@@ -792,7 +798,7 @@ ${plan}
 Implement the plan completely, including tests for new behaviour. Commit in logical increments. Pre-commit hooks often only fix lint and format on staged files, which proves nothing about types or behaviour. Before your final commit, run the repo's typecheck and the tests your change affects, as its docs describe, and get them green: later stages expect a branch that already passes.
 ${verifyGate}
 Do not push and do not open a PR; later stages handle that.${notes()}`,
-  { label: 'implement', model: 'sonnet', schema: IMPLEMENT_SCHEMA },
+  { label: 'implement', model: builderModel, schema: IMPLEMENT_SCHEMA },
 );
 
 if (!impl)
@@ -1279,7 +1285,7 @@ ${docRuleLine}
 Return docFilesChanged for your commits.${notes()}`,
     {
       label: `fix-ci-${round + 1}`,
-      model: 'sonnet',
+      model: builderModel,
       schema: CI_FIX_SCHEMA,
       phase: 'Watch CI',
     },

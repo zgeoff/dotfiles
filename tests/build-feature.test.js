@@ -54,7 +54,7 @@ const unitFinding = {
  * findings it returns; a label it doesn't name returns no findings. `review`
  * is the workflow's review arg, left out when null.
  */
-async function dryRun(reviews, review) {
+async function dryRun(reviews, review, extraArgs = {}) {
   const calls = [];
   const trace = [];
   const agent = async (prompt, opts) => {
@@ -74,7 +74,7 @@ async function dryRun(reviews, review) {
     throw new Error(`unexpected agent ${opts.label}`);
   };
   const result = await loadWorkflow()(
-    { plan: 'Add a quota check to checkout.', branch: 'quota-check', ...(review === null ? {} : { review }) },
+    { plan: 'Add a quota check to checkout.', branch: 'quota-check', ...(review === null ? {} : { review }), ...extraArgs },
     agent,
     (line) => trace.push(`log   ${line}`),
     () => {},
@@ -887,6 +887,37 @@ describe('build-feature models', () => {
     const run = await dryRun({ review: [quotaFinding] }, 'opus');
     const models = Object.fromEntries(run.calls.map((c) => [c.label, c.opts.model]));
     expect(models).toMatchObject({ 'opus-review': 'opus', 'fix-review-1': 'sonnet', 'opus-re-review-1': 'opus' });
+  });
+
+  test('builderModel moves the implement agent and the review fixer, and no other agent', async () => {
+    const run = await dryRun({ review: [quotaFinding] }, 'opus', { builderModel: 'fable' });
+    const models = Object.fromEntries(run.calls.map((c) => [c.label, c.opts.model]));
+    expect(models).toMatchObject({
+      implement: 'fable',
+      'fix-review-1': 'fable',
+      'opus-review': 'opus',
+      'scan-repo': 'haiku',
+      'open-pr': 'sonnet',
+      'watch-ci-1': 'haiku',
+    });
+  });
+
+  test('builderModel moves the CI fixer', async () => {
+    const run = await stageRun({
+      scan: plainScan,
+      ci: [
+        { conclusion: 'red', failures: [{ check: 'lint', summary: 'an unused import' }] },
+        { conclusion: 'green', failures: [] },
+      ],
+      fix: () => ({ status: 'done', summary: 'Removed the import.', docFilesChanged: [] }),
+      args: { builderModel: 'opus' },
+    });
+    const models = Object.fromEntries(run.calls.map((c) => [c.label, c.opts.model]));
+    expect(models).toMatchObject({ implement: 'opus', 'fix-ci-1': 'opus' });
+  });
+
+  test('an unknown builderModel stops the run at its argument check', async () => {
+    await expect(dryRun({}, null, { builderModel: 'gpt' })).rejects.toThrow('builderModel must be one of haiku, sonnet, opus, fable');
   });
 });
 
