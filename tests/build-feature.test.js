@@ -16,6 +16,13 @@ function loadWorkflow() {
   return (args, agent, log, phase) => run(args, agent, log, phase, parallel);
 }
 
+// The meta export, read as the object literal the script opens with.
+function loadMeta() {
+  const source = readFileSync(scriptPath, 'utf8');
+  const literal = source.slice(source.indexOf('{'), source.indexOf('\n};\n') + 2);
+  return new Function(`return (${literal});`)();
+}
+
 // A scout result for a branch that changes no doc and a repo with no verify skill.
 const plainScan = {
   worktreePath: '/repo/.worktrees/quota-check',
@@ -163,22 +170,32 @@ describe('build-feature review loop', () => {
 });
 
 describe('build-feature review scope', () => {
-  test('the review and fix prompts leave the plan\'s verify items to the verify stage', async () => {
+  const reviewerRule = 'The published verify report is not in the diff, so a reviewer raises no finding about it.';
+  const recheckRule = "check again what the fix touches as that skill says, before the fix's commit";
+
+  test('the review prompts tell the reviewer to raise no finding about the published verify report', async () => {
     const run = await dryRun({ review: [quotaFinding], 're-review-1': [] }, 'codex');
-    for (const label of ['codex-review', 'fix-review-1', 'codex-re-review-1']) {
+    for (const label of ['codex-review', 'codex-re-review-1']) {
       const prompt = run.calls.find((c) => c.label === label).prompt;
-      expect(prompt).toContain("The plan's verify items (running journeys, their verdicts, the published report) belong to the verify stage");
-      expect(prompt).toContain('A reviewer never raises them as a finding, and a fixer never runs journeys.');
+      expect(prompt).toContain(reviewerRule);
+      expect(prompt).not.toContain('belong to the verify stage');
     }
   });
 
   test('the Opus review prompt holds the same rule', async () => {
     const run = await dryRun({ review: [quotaFinding], 're-review-1': [] }, 'opus');
     for (const label of ['opus-review', 'opus-re-review-1']) {
-      const prompt = run.calls.find((c) => c.label === label).prompt;
-      expect(prompt).toContain("The plan's verify items (running journeys, their verdicts, the published report) belong to the verify stage");
-      expect(prompt).toContain('A reviewer never raises them as a finding, and a fixer never runs journeys.');
+      expect(run.calls.find((c) => c.label === label).prompt).toContain(reviewerRule);
     }
+  });
+
+  test('the review fixer checks again what its fix touches, and leaves the publish to a later stage', async () => {
+    const run = await dryRun({ review: [quotaFinding], 're-review-1': [] }, 'codex');
+    const prompt = run.calls.find((c) => c.label === 'fix-review-1').prompt;
+    expect(prompt).toContain('when the repo has a verify skill');
+    expect(prompt).toContain(recheckRule);
+    expect(prompt).toContain('Do not publish the verify report');
+    expect(prompt).not.toContain('never runs journeys');
   });
 });
 
@@ -262,46 +279,22 @@ const cleanPass = (files) => ({
   head: 'sha-deslop',
   committed: true,
 });
-const publishedVerify = (label) => ({
-  status: 'published',
-  unverified: [],
-  verdicts: [{ feature: 'checkout', verdict: 'done' }],
-  head: `head-${label}`,
-  docFilesChanged: [],
-});
-
-const doneBatch = (features) => ({ verdicts: features.map((feature) => ({ feature, verdict: 'done' })), unmatched: [], skipped: [], docFilesChanged: [] });
-
 /**
- * Runs the workflow with stub agents for the doc check, verify and CI stages.
+ * Runs the workflow with stub agents for the doc check, the publish step and the CI stage.
  * `pass(label)` gives the doc pass agent's result, `ci` lists each CI watch
  * result in turn, and `fix` gives each CI fix result. `args` adds to the
- * workflow's args. `features` lists what the first verify agent finds, `batch(features, label)`
- * gives each batch's verdicts, and `verify(label)` gives the publishing
- * agent's report and a later rerun's. `answers(label)` gives the intended-answers agent's result.
+ * workflow's args. `publish(label)` gives a publish-verify agent's result, and `implement` adds to
+ * the implement agent's. `answers(label)` gives the intended-answers agent's result.
  */
-async function stageRun({ scan, pass, ci, fix, verify, features, batch, omitBatch = false, reader, answers, openPrHashes = true, args = {} } = {}) {
+async function stageRun({ scan, pass, ci, fix, publish, implement, reader, answers, openPrHashes = true, args = {} } = {}) {
   const calls = [];
   const ciResults = [...(ci || [{ conclusion: 'green', failures: [] }])];
   const theScan = scan || plainScan;
-  const withPublish = (result, label, publishes, extra) => {
-    if (!publishes) return { ...result, ...extra };
-    const v = (verify || publishedVerify)(label);
-    return {
-      ...result,
-      ...extra,
-      status: v.status,
-      head: v.head,
-      reportVerdicts: v.verdicts,
-      unverified: v.unverified,
-      docFilesChanged: [...(result.docFilesChanged || []), ...(v.docFilesChanged || [])],
-      blockedReason: v.blockedReason,
-    };
-  };
+  const phases = [];
   const agent = async (prompt, opts) => {
     calls.push({ label: opts.label, prompt, opts });
     const label = opts.label;
-    if (label === 'implement') return { status: 'done', summary: 'Adds a quota check.', commits: [] };
+    if (label === 'implement') return { status: 'done', summary: 'Adds a quota check.', commits: [], ...implement };
     if (label === 'scan-repo') return theScan;
     if (label.startsWith('codex-')) return { ran: true, findings: [] };
     if (/(^|-)cold-answers$/.test(label)) return answers ? answers(label) : { written: true };
@@ -319,17 +312,7 @@ async function stageRun({ scan, pass, ci, fix, verify, features, batch, omitBatc
       if (!openPrHashes || !deslop) return pr;
       return { ...pr, deslopCommit: deslop[1], coldReadCommit: coldRead[1] };
     }
-    if (prompt.startsWith('Run the verify journeys that need a run')) {
-      const all = features || ['checkout'];
-      const mine = all.slice(0, 12);
-      const remaining = all.slice(12);
-      return withPublish((batch || doneBatch)(mine, label), label, remaining.length === 0, omitBatch ? { remaining } : { batch: mine, remaining });
-    }
-    if (/^verify-\d+-batch-\d+$/.test(label)) {
-      const listed = [...prompt.matchAll(/^- (\S+)$/gm)].map((m) => m[1]);
-      return withPublish((batch || doneBatch)(listed, label), label, prompt.includes('publish the report yourself'), { remaining: [] });
-    }
-    if (label.startsWith('verify-')) return (verify || publishedVerify)(label);
+    if (label.startsWith('publish-verify')) return publish ? publish(label) : { ok: true };
     if (label.startsWith('watch-ci-')) return ciResults.length > 1 ? ciResults.shift() : ciResults[0];
     if (label.startsWith('fix-ci-')) return (fix || (() => ({ status: 'done', summary: 'Fixed.' })))(label);
     if (label.startsWith('retick-')) {
@@ -339,9 +322,10 @@ async function stageRun({ scan, pass, ci, fix, verify, features, batch, omitBatc
     }
     throw new Error(`unexpected agent ${label}`);
   };
-  const result = await loadWorkflow()({ plan, branch: 'quota-check', ...args }, agent, () => {}, () => {});
+  const logs = [];
+  const result = await loadWorkflow()({ plan, branch: 'quota-check', ...args }, agent, (line) => logs.push(line), (title) => phases.push(title));
   const labels = calls.map((c) => c.label);
-  return { result, labels, calls, prompt: (label) => calls.find((c) => c.label === label).prompt };
+  return { result, labels, calls, logs, phases, prompt: (label) => calls.find((c) => c.label === label).prompt };
 }
 
 const differedOnce = () => ({
@@ -540,312 +524,241 @@ describe('build-feature PR body ticks', () => {
   });
 });
 
-describe('build-feature verify stage', () => {
-  const verifyDocScan = { ...docScan, verifySkill: '/repo/.agents/skills/verify/SKILL.md' };
+describe('build-feature verify', () => {
+  const red = (check) => ({ conclusion: 'red', failures: [{ check, summary: `${check} failed` }] });
+  const green = { conclusion: 'green', failures: [] };
+  const skillSays = /as (that|the) skill says/;
 
-  test('a repo with no verify skill skips the verify stage', async () => {
-    const run = await stageRun();
+  test('a repo with a verify skill starts no verify agent and has no Verify phase', async () => {
+    const run = await stageRun({ scan: verifyScan, ci: [red('test'), green] });
     expect(run.labels.filter((l) => l.startsWith('verify-'))).toEqual([]);
-    expect(run.result).toMatchObject({ verify: null });
+    expect(run.phases).not.toContain('Verify');
+    expect(run.calls.map((c) => c.opts.phase)).not.toContain('Verify');
+    expect(loadMeta().phases.map((p) => p.title)).toEqual(['Implement', 'Review', 'Doc check', 'Open PR', 'Watch CI']);
+    expect(run.result).not.toHaveProperty('verify');
   });
 
-  test('a repo with a verify skill publishes the report after CI is green, then watches CI for the gate', async () => {
-    const run = await stageRun({ scan: verifyScan, ci: [{ conclusion: 'green', failures: [] }, { conclusion: 'green', failures: [] }] });
-    expect(run.labels).toEqual(['implement', 'scan-repo', 'open-pr', 'watch-ci-1', 'verify-1', 'watch-ci-2']);
-    expect(run.prompt('watch-ci-1')).toContain('count it as passed');
-    expect(run.prompt('watch-ci-2')).not.toContain('count it as passed');
-    expect(run.prompt('verify-1')).toContain('Load the verify skill at /repo/.agents/skills/verify/SKILL.md');
-    expect(run.prompt('verify-1')).not.toContain('--base');
-    expect(run.result).toMatchObject({ status: 'ready', verify: { status: 'published', unverified: [], head: 'head-verify-1' } });
+  test('the implement agent verifies as the repo\'s verify skill says, and does not publish', async () => {
+    const run = await stageRun();
+    const prompt = run.prompt('implement');
+    expect(prompt).toContain('When the repo has a verify skill (AGENTS.md or CLAUDE.md names it, or `.agents/skills/verify/` or `.claude/skills/verify/` exists), load it');
+    expect(prompt).toContain('before your final commit verify the change as that skill says');
+    expect(prompt).toContain('update the feature file when the change adds or changes behaviour');
+    expect(prompt).toContain('Stop the app when you are done, as the skill says.');
+    expect(prompt).toContain('Do not publish the report: that needs an open PR');
+    const schema = run.calls.find((c) => c.label === 'implement').opts.schema;
+    expect(schema.properties.verified.type).toBe('string');
+    expect(schema.required).not.toContain('verified');
   });
 
-  test('a changed feature with no verdict stops the run at the verify stage', async () => {
+  test('the run logs what the builder verified', async () => {
+    const run = await stageRun({ scan: verifyScan, implement: { verified: 'Drove the quota page with a refunded order.' } });
+    expect(run.logs).toContain('Verified by the builder: Drove the quota page with a refunded order.');
+  });
+
+  test('with a verify skill, the report is published after the PR opens and before the first CI watch', async () => {
+    const run = await stageRun({ scan: verifyScan });
+    expect(run.labels).toEqual(['implement', 'scan-repo', 'open-pr', 'publish-verify', 'watch-ci-1']);
+    const publish = run.prompt('publish-verify');
+    expect(publish).toContain('Publish the verify report for PR #7 in example/shop');
+    expect(publish).toContain("Load the repo's verify skill at /repo/.agents/skills/verify/SKILL.md, and publish the report as that skill says");
+    expect(publish).toContain('commit and push nothing');
+    expect(publish).toContain('Verify nothing else.');
+    expect(run.calls.find((c) => c.label === 'publish-verify').opts).toMatchObject({ model: 'sonnet', phase: 'Open PR' });
+    expect(run.prompt('open-pr')).toContain('the publish step puts the verify report there');
+    expect(run.result).toMatchObject({ status: 'ready', verifyPublish: { ok: true } });
+  });
+
+  test('with no verify skill, nothing is published', async () => {
+    const run = await stageRun();
+    expect(run.labels).toEqual(['implement', 'scan-repo', 'open-pr', 'watch-ci-1']);
+    expect(run.result).toMatchObject({ status: 'ready', verifyPublish: null });
+  });
+
+  test('a failed publish does not block the run, and the result holds its reason', async () => {
+    const run = await stageRun({ scan: verifyScan, publish: () => ({ ok: false, reason: 'the publish command exited 1' }) });
+    expect(run.labels).toEqual(['implement', 'scan-repo', 'open-pr', 'publish-verify', 'watch-ci-1']);
+    expect(run.result.status).toBe('ready');
+    expect(run.result.verifyPublish.ok).toBe(false);
+    expect(run.result.verifyPublish.reason).toBe('the publish command exited 1');
+    expect(run.logs.some((line) => line.includes('the publish command exited 1'))).toBe(true);
+  });
+
+  test('a publish agent that dies does not block the run either', async () => {
+    const run = await stageRun({ scan: verifyScan, publish: () => null });
+    expect(run.result).toMatchObject({ status: 'ready', verifyPublish: { ok: false, reason: 'the publish agent died or was skipped' } });
+  });
+
+  test('the publish agent checks a stale verdict again before it publishes', async () => {
+    const publish = (await stageRun({ scan: verifyScan })).prompt('publish-verify');
+    expect(publish).toContain('When the verify skill marks a recorded verdict stale, such as after a rebase rewrote the commits, check again only those features as the skill says, record their verdicts, then publish.');
+    expect(publish).toContain("or when you can't check a stale verdict again");
+    expect(publish).not.toContain('verify nothing again');
+  });
+
+  test('the publish agent publishes an empty report, and fails only when the publish command does', async () => {
+    const publish = (await stageRun({ scan: verifyScan })).prompt('publish-verify');
+    expect(publish).toContain('Publish whatever the skill says to publish, an empty report included');
+    expect(publish).toContain('Return ok=true once the report is published as the skill says, however few verdicts it holds.');
+    expect(publish).toContain("only when the skill's publish command fails");
+    expect(publish).not.toContain('no verdict is recorded');
+  });
+
+  test('a CI fixer whose publish fails replaces an earlier publish that worked', async () => {
     const run = await stageRun({
       scan: verifyScan,
-      batch: () => ({ verdicts: [], unmatched: [{ feature: 'checkout', reason: 'the quota page 500s' }], skipped: [] }),
+      ci: [red('test'), green],
+      fix: () => ({ status: 'done', summary: 'Fixed.', verifyPublish: { ok: false, reason: 'gh is logged out' } }),
     });
-    expect(run.labels).not.toContain('watch-ci-2');
-    expect(run.result).toMatchObject({ status: 'blocked', stage: 'verify', pr: 'https://github.com/example/shop/pull/7' });
+    expect(run.result).toMatchObject({ status: 'ready', verifyPublish: { ok: false, reason: 'gh is logged out' } });
+    expect(run.logs).toContain('Verify report not published (gh is logged out); carrying on to CI');
   });
 
-  test('5 flagged features use one verify agent, which also publishes', async () => {
-    const names = Array.from({ length: 5 }, (_, i) => `feature-${i + 1}`);
+  test('a CI fixer whose publish works replaces an earlier publish that failed', async () => {
     const run = await stageRun({
       scan: verifyScan,
-      features: names,
-      verify: (label) => ({ ...publishedVerify(label), verdicts: names.map((feature) => ({ feature, verdict: 'done' })) }),
+      publish: () => ({ ok: false, reason: 'the publish command exited 1' }),
+      ci: [red('test'), green],
+      fix: () => ({ status: 'done', summary: 'Fixed.', verifyPublish: { ok: true } }),
     });
-    expect(run.labels.filter((l) => l.startsWith('verify-'))).toEqual(['verify-1']);
-    expect(run.prompt('verify-1')).toContain('bun verify report');
-    expect(run.prompt('verify-1')).toContain('bun verify down');
-    expect(run.prompt('verify-1')).toContain('You must run every feature in your batch');
-    expect(run.prompt('verify-1')).toContain('`error.code`');
-    expect(run.result).toMatchObject({ status: 'ready', verify: { status: 'published', unverified: [] } });
-    expect(run.result.verify.verdicts.map((d) => d.feature)).toEqual(names);
+    expect(run.result.verifyPublish).toEqual({ ok: true });
   });
 
-  test('30 flagged features use 3 agents covering all 30 in order, and the last one publishes', async () => {
-    const names = Array.from({ length: 30 }, (_, i) => `feature-${i + 1}`);
+  test('a CI fixer that returns no publish outcome leaves no earlier one standing', async () => {
+    const run = await stageRun({ scan: verifyScan, ci: [red('test'), green] });
+    expect(run.result.verifyPublish).toEqual({ ok: false, reason: 'the CI fixer did not say whether it published the report' });
+  });
+
+  test('the CI fixer returns how its publish went', async () => {
+    const run = await stageRun({ scan: verifyScan, ci: [red('test'), green] });
+    expect(run.prompt('fix-ci-1')).toContain('Return verifyPublish for your last publish');
+    const schema = run.calls.find((c) => c.label === 'fix-ci-1').opts.schema;
+    expect(schema.properties.verifyPublish.required).toEqual(['ok']);
+    expect(schema.required || []).not.toContain('verifyPublish');
+  });
+
+  test('the latest publish outcome reaches the result when CI stays red', async () => {
     const run = await stageRun({
       scan: verifyScan,
-      features: names,
-      verify: (label) => ({ ...publishedVerify(label), verdicts: names.map((feature) => ({ feature, verdict: 'done' })) }),
+      ci: [red('test')],
+      fix: (label) => ({ status: 'done', summary: 'Fixed.', verifyPublish: { ok: false, reason: `${label} could not publish` } }),
     });
-    const agents = run.labels.filter((l) => /^verify-1(-batch-\d+)?$/.test(l));
-    expect(agents).toEqual(['verify-1', 'verify-1-batch-2', 'verify-1-batch-3']);
-    expect(run.prompt('verify-1')).toContain('Do not publish the report');
-    expect(run.prompt('verify-1-batch-2')).toContain('Do not publish the report');
-    expect(run.prompt('verify-1-batch-2')).not.toContain('publish the report yourself');
-    expect(run.prompt('verify-1-batch-3')).toContain('publish the report yourself');
-    expect(run.prompt('verify-1-batch-3')).toContain('bun verify down');
-    const later = ['verify-1-batch-2', 'verify-1-batch-3'].map((l) => [...run.prompt(l).matchAll(/^- (feature-\d+)$/gm)].map((m) => m[1]));
-    expect(later.map((f) => f.length)).toEqual([12, 6]);
-    expect([...names.slice(0, 12), ...later.flat()]).toEqual(names);
-    expect(run.prompt('verify-1-batch-2')).toContain('You must run every feature in the list');
-    expect(run.result).toMatchObject({ status: 'ready', verify: { status: 'published', unverified: [] } });
-    expect(run.result.verify.verdicts.map((d) => d.feature)).toEqual(names);
-  });
-
-  test('the last agent is not told to leave out its own batch', async () => {
-    const names = Array.from({ length: 30 }, (_, i) => `feature-${i + 1}`);
-    const run = await stageRun({
-      scan: verifyScan,
-      features: names,
-      verify: (label) => ({ ...publishedVerify(label), verdicts: names.map((feature) => ({ feature, verdict: 'done' })) }),
-    });
-    expect(run.prompt('verify-1-batch-3')).not.toContain('have no verdict, so leave them out');
-  });
-
-  test('a first agent that leaves out its batch list still answers for the features it ran', async () => {
-    const run = await stageRun({
-      scan: verifyScan,
-      features: ['checkout', 'refunds'],
-      omitBatch: true,
-      batch: () => ({ verdicts: [], unmatched: [{ feature: 'checkout', reason: 'the quota page 500s' }], skipped: [] }),
-      verify: (label) => ({ ...publishedVerify(label), verdicts: [{ feature: 'checkout', verdict: 'done' }] }),
-    });
-    expect(run.result).toMatchObject({ status: 'blocked', stage: 'verify' });
-    expect(run.result.verify.unverified.map((u) => u.feature)).toContain('checkout');
-  });
-
-  test('a published report with no list of unverified features blocks the run', async () => {
-    const run = await stageRun({
-      scan: verifyScan,
-      features: ['checkout'],
-      verify: (label) => ({ ...publishedVerify(label), unverified: undefined }),
-    });
-    expect(run.result).toMatchObject({ status: 'blocked', stage: 'verify' });
-  });
-
-  test('a last agent that does not publish blocks the run', async () => {
-    const names = Array.from({ length: 13 }, (_, i) => `feature-${i + 1}`);
-    const run = await stageRun({
-      scan: verifyScan,
-      features: names,
-      verify: (label) => (label === 'verify-1-batch-2' ? { ...publishedVerify(label), status: 'blocked', blockedReason: 'bun verify down failed' } : publishedVerify(label)),
-    });
-    expect(run.result).toMatchObject({ status: 'blocked', stage: 'verify', reason: 'bun verify down failed' });
-  });
-
-  test('a batch that skips a feature without a failure leaves the run blocked', async () => {
-    const run = await stageRun({
-      scan: verifyScan,
-      features: ['checkout', 'refunds'],
-      batch: () => ({ verdicts: [{ feature: 'checkout', verdict: 'done' }], unmatched: [], skipped: [] }),
-    });
-    expect(run.result).toMatchObject({
-      status: 'blocked',
-      stage: 'verify',
-      verify: { unverified: [{ feature: 'refunds', reason: 'not run' }] },
-    });
-    expect(run.labels).not.toContain('watch-ci-2');
-  });
-
-  test('a batch cannot supply a verdict for a feature outside it', async () => {
-    const names = Array.from({ length: 13 }, (_, i) => `feature-${i + 1}`);
-    const run = await stageRun({
-      scan: verifyScan,
-      features: names,
-      batch: (batchFeatures, label) =>
-        label === 'verify-1'
-          ? doneBatch(names)
-          : { verdicts: [], unmatched: [], skipped: [] },
-      verify: (label) => ({ ...publishedVerify(label), verdicts: names.slice(0, 12).map((feature) => ({ feature, verdict: 'done' })) }),
-    });
-    expect(run.result).toMatchObject({ status: 'blocked', stage: 'verify', verify: { unverified: [{ feature: 'feature-13', reason: 'not run' }] } });
-  });
-
-  test('a feature the published report still marks stale leaves the run blocked and loses its verdict', async () => {
-    const run = await stageRun({
-      scan: verifyScan,
-      features: ['checkout', 'refunds'],
-      verify: (label) => ({ ...publishedVerify(label), unverified: ['checkout'], verdicts: [{ feature: 'refunds', verdict: 'done' }] }),
-    });
-    expect(run.result).toMatchObject({ status: 'blocked', stage: 'verify' });
-    expect(run.result.verify.unverified.map((u) => u.feature)).toEqual(['checkout']);
-    expect(run.result.verify.verdicts).toEqual([{ feature: 'refunds', verdict: 'done' }]);
-  });
-
-  test('a skipped feature carries its failing command and error.code, and the batch prompt leaves ordering to the verify skill', async () => {
-    const run = await stageRun({
-      scan: verifyScan,
-      features: ['checkout'],
-      batch: () => ({ verdicts: [], unmatched: [], skipped: [{ feature: 'checkout', command: 'bun verify up', errorCode: 'target-down' }] }),
-    });
-    expect(run.result.verify.unverified).toEqual([{ feature: 'checkout', reason: 'skipped after bun verify up failed with error.code target-down' }]);
-    expect(run.prompt('verify-1')).toContain('Use the order the verify skill sets for them');
-  });
-
-  test('a verdict the published report omits does not survive, and a batch verdict in the report for another batch is ignored', async () => {
-    const run = await stageRun({
-      scan: verifyScan,
-      features: ['checkout'],
-      verify: (label) => ({ ...publishedVerify(label), verdicts: [{ feature: 'refunds', verdict: 'done' }] }),
-    });
-    expect(run.result).toMatchObject({ status: 'blocked', stage: 'verify' });
-    expect(run.result.verify.unverified.map((u) => u.feature)).toEqual(['checkout']);
-    expect(run.result.verify.verdicts).toEqual([{ feature: 'refunds', verdict: 'done' }]);
-  });
-
-  test('a skip must name its command and error.code in the schema', async () => {
-    const run = await stageRun({ scan: verifyScan, features: ['checkout'] });
-    const schema = run.calls.find((c) => c.label === 'verify-1').opts.schema;
-    const skipped = schema.properties.skipped.items;
-    expect(skipped.required).toEqual(['feature', 'command', 'errorCode']);
-    expect(skipped.properties.command.minLength).toBe(1);
-    expect(skipped.properties.errorCode.minLength).toBe(1);
-  });
-
-  test('a CI fix before verify does not run verify again', async () => {
-    const run = await stageRun({
-      scan: verifyScan,
-      ci: [
-        { conclusion: 'red', failures: [{ check: 'test', summary: 'quota test failed' }] },
-        { conclusion: 'green', failures: [] },
-        { conclusion: 'green', failures: [] },
-      ],
-    });
-    expect(run.labels).toEqual(['implement', 'scan-repo', 'open-pr', 'watch-ci-1', 'fix-ci-1', 'watch-ci-2', 'verify-1', 'watch-ci-3']);
-  });
-
-  test('a CI fix after verify rechecks only the features its diff touches, with the earlier verdicts', async () => {
-    const run = await stageRun({
-      scan: verifyScan,
-      ci: [
-        { conclusion: 'green', failures: [] },
-        { conclusion: 'red', failures: [{ check: 'gate', summary: 'gate failed' }] },
-        { conclusion: 'green', failures: [] },
-      ],
-      features: ['checkout', 'refunds'],
-      verify: (label) =>
-        label === 'verify-1'
-          ? { ...publishedVerify(label), verdicts: [{ feature: 'checkout', verdict: 'done' }, { feature: 'refunds', verdict: 'done' }] }
-          : { ...publishedVerify(label), verdicts: [{ feature: 'checkout', verdict: 'verified again' }] },
-    });
-    expect(run.labels).toEqual(['implement', 'scan-repo', 'open-pr', 'watch-ci-1', 'verify-1', 'watch-ci-2', 'fix-ci-2', 'verify-3', 'watch-ci-3']);
-    const rerun = run.prompt('verify-3');
-    expect(rerun).toContain('bun verify report --base head-verify-1');
-    expect(rerun).toContain('never run the whole journey set again');
-    expect(rerun).toContain('"feature": "refunds"');
-    expect(rerun).not.toContain('find that commit\'s copy');
-    expect(run.result.verify.verdicts).toEqual([
-      { feature: 'checkout', verdict: 'verified again' },
-      { feature: 'refunds', verdict: 'done' },
-    ]);
-  });
-
-  test('a rebase after verify has the rerun trust only stale verdicts, with no report base', async () => {
-    const run = await stageRun({
-      scan: verifyScan,
-      ci: [
-        { conclusion: 'green', failures: [] },
-        { conclusion: 'red', failures: [{ check: 'merge-conflict', summary: 'CONFLICTING' }] },
-        { conclusion: 'green', failures: [] },
-      ],
-      fix: () => ({ status: 'done', summary: 'Rebased.', resolvedConflicts: true, docFilesChanged: [] }),
-    });
-    const rerun = run.prompt('verify-3');
-    expect(rerun).toContain('check only the features whose verdict is now stale or missing');
-    expect(rerun).not.toContain('--base');
-    expect(rerun).toContain('"feature": "checkout"');
-  });
-
-  test('a rerun asks for no feature outside the fix', async () => {
-    const run = await stageRun({
-      scan: verifyScan,
-      ci: [
-        { conclusion: 'green', failures: [] },
-        { conclusion: 'red', failures: [{ check: 'gate', summary: 'gate failed' }] },
-        { conclusion: 'green', failures: [] },
-      ],
-    });
-    expect(run.prompt('verify-1')).toContain('each feature the plan in .worktrees/quota-check/.build-feature/plan.md names');
-    expect(run.prompt('verify-3')).not.toContain('each feature the plan');
-    expect(run.prompt('verify-3')).not.toContain('each feature the branch changes');
-  });
-
-  test('CI after verify gets its own 2 fix rounds when CI was green before verify', async () => {
-    const red = { conclusion: 'red', failures: [{ check: 'gate', summary: 'gate failed' }] };
-    const run = await stageRun({ scan: verifyScan, ci: [{ conclusion: 'green', failures: [] }, red, red, red] });
-    expect(run.labels.filter((l) => l.startsWith('fix-ci-'))).toEqual(['fix-ci-2', 'fix-ci-3']);
-    expect(run.result).toMatchObject({ status: 'ci-failed' });
-  });
-
-  test('2 fixes before verify leave none for after it', async () => {
-    const red = { conclusion: 'red', failures: [{ check: 'test', summary: 'quota test failed' }] };
-    const run = await stageRun({ scan: verifyScan, ci: [red, red, { conclusion: 'green', failures: [] }, red] });
     expect(run.labels.filter((l) => l.startsWith('fix-ci-'))).toEqual(['fix-ci-1', 'fix-ci-2']);
-    expect(run.result).toMatchObject({ status: 'ci-failed' });
+    expect(run.result).toMatchObject({ status: 'ci-failed', verifyPublish: { ok: false, reason: 'fix-ci-2 could not publish' } });
   });
 
-  test('a doc that verify adds first gets the whole doc check, which pushes, and the body gains its tick lines', async () => {
+  test('a doc commit pushed after a CI fix gets the report published again', async () => {
     const run = await stageRun({
-      scan: verifyScan,
-      verify: (label) => ({ ...publishedVerify(label), docFilesChanged: label === 'verify-1' ? [quotaDoc.path] : [] }),
+      scan: { ...docScan, verifySkill: verifyScan.verifySkill },
+      publish: (label) => (label === 'publish-verify' ? { ok: true } : { ok: false, reason: 'the publish command exited 1' }),
+      ci: [red('docs'), green],
+      fix: () => ({ status: 'done', summary: 'Fixed.', docFilesChanged: [quotaDoc.path], verifyPublish: { ok: true } }),
     });
-    expect(run.labels.filter((l) => l.startsWith('verify-1'))).toEqual(['verify-1', 'verify-1-cold-read', 'verify-1-cold-answers', 'verify-1-deslop', 'verify-1-recheck']);
-    expect(run.prompt('verify-1-deslop')).toContain('push with');
-    expect(run.prompt('verify-1-deslop')).toContain('.build-feature/verify-1-cold-answers.md');
-    expect(run.prompt('retick-verify-1')).toContain('when it has no Checks section, add one');
-    expect(run.prompt('verify-1-recheck')).toContain('bun verify report --base head-verify-1');
-    expect(run.result).toMatchObject({ status: 'ready', docCheck: { files: [quotaDoc.path] } });
+    expect(run.labels.slice(run.labels.indexOf('fix-ci-1'))).toEqual(['fix-ci-1', 'deslop-ci-1', 'retick-ci-1', 'publish-verify-ci-1', 'watch-ci-2']);
+    const later = run.calls.find((c) => c.label === 'publish-verify-ci-1');
+    expect(later.opts).toMatchObject({ model: 'sonnet', phase: 'Watch CI' });
+    expect(later.prompt).toBe(run.prompt('publish-verify'));
+    expect(run.result).toMatchObject({ status: 'ready', verifyPublish: { ok: false, reason: 'the publish command exited 1' } });
   });
 
-  test('a doc verify adds after a deletion-only branch gets a cold read', async () => {
-    const run = await stageRun({
-      scan: { ...verifyScan, deletedDocFiles: ['/repo/docs/old.md'] },
-      verify: (label) => ({ ...publishedVerify(label), docFilesChanged: label === 'verify-1' ? [quotaDoc.path] : [] }),
-    });
-    expect(run.labels).toContain('verify-1-cold-read');
+  test('a CI fix with no doc commit after it starts no second publish agent', async () => {
+    const run = await stageRun({ scan: { ...docScan, verifySkill: verifyScan.verifySkill }, ci: [red('test'), green] });
+    expect(run.labels.filter((l) => l.startsWith('publish-verify'))).toEqual(['publish-verify']);
   });
 
-  test('a verify run that pushes a doc and then blocks still moves the Deslop tick', async () => {
+  test('a doc commit after a CI fix publishes nothing in a repo with no verify skill', async () => {
     const run = await stageRun({
-      scan: verifyDocScan,
-      verify: (label) => ({ ...publishedVerify(label), status: 'blocked', docFilesChanged: [quotaDoc.path], blockedReason: 'publish failed' }),
+      scan: docScan,
+      ci: [red('docs'), green],
+      fix: () => ({ status: 'done', summary: 'Fixed.', docFilesChanged: [quotaDoc.path] }),
     });
-    expect(run.prompt('retick-verify-1')).toContain('- [x] Deslop (sha-deslop-verify-1)');
-    expect(run.result).toMatchObject({ status: 'blocked', stage: 'verify' });
+    expect(run.labels.filter((l) => l.startsWith('publish-verify'))).toEqual([]);
+    expect(run.result.verifyPublish).toBeNull();
   });
 
-  test('a verify recheck that changes docs again stops the run at verify', async () => {
+  test('the CI watcher counts no check as passed, with or without a verify skill', async () => {
+    for (const scan of [plainScan, verifyScan]) {
+      const run = await stageRun({ scan, ci: [red('test'), green] });
+      for (const label of ['watch-ci-1', 'watch-ci-2']) {
+        expect(run.prompt(label)).not.toMatch(/count it as passed|expected to fail|gate/i);
+      }
+      expect(run.prompt('watch-ci-2')).toBe(run.prompt('watch-ci-1'));
+    }
+  });
+
+  test('a CI fix starts no verify agent, and the run watches CI once more', async () => {
+    const run = await stageRun({ scan: verifyScan, ci: [red('test'), green] });
+    expect(run.labels).toEqual(['implement', 'scan-repo', 'open-pr', 'publish-verify', 'watch-ci-1', 'fix-ci-1', 'watch-ci-2']);
+  });
+
+  test('the CI fixer checks again what its fix touches, and publishes again after its push', async () => {
+    const run = await stageRun({ scan: verifyScan, ci: [red('test'), green] });
+    const prompt = run.prompt('fix-ci-1');
+    expect(prompt).toContain('The repo has a verify skill at /repo/.agents/skills/verify/SKILL.md');
+    expect(prompt).toContain("check again what the fix touches as that skill says, before the fix's commit");
+    expect(prompt).toContain('After your push, publish the verify report again as the skill says.');
+  });
+
+  test('the CI fixer treats a failing verify check as an ordinary failure', async () => {
+    const run = await stageRun({ scan: verifyScan, ci: [red('verify'), green] });
+    const prompt = run.prompt('fix-ci-1');
+    expect(prompt).toContain("When a failing check comes from the repo's verify setup, read the verify skill, verify what the check names as the skill says, and publish the report as the skill says. Push nothing unless code changed.");
+  });
+
+  test('a repo with no verify skill gives the CI fixer no verify work', async () => {
+    const run = await stageRun({ ci: [red('test'), green] });
+    expect(run.prompt('fix-ci-1')).not.toMatch(/verify (skill|report|setup)/i);
+  });
+
+  test('CI that goes green after one fix ends the run, with no later watch and no second fix budget', async () => {
+    const run = await stageRun({ scan: verifyScan, ci: [red('test'), green, red('verify'), red('verify'), red('verify')] });
+    expect(run.labels.filter((l) => l.startsWith('fix-ci-'))).toEqual(['fix-ci-1']);
+    expect(run.labels.at(-1)).toBe('watch-ci-2');
+    expect(run.result).toMatchObject({ status: 'ready' });
+  });
+
+  test('no prompt names a verify command, a journey, a batch or a gate check', async () => {
     const run = await stageRun({
-      scan: verifyDocScan,
-      verify: (label) => ({ ...publishedVerify(label), docFilesChanged: [quotaDoc.path] }),
+      scan: { ...docScan, verifySkill: verifyScan.verifySkill },
+      ci: [red('verify'), green],
+      args: { review: 'codex' },
     });
-    expect(run.labels.filter((l) => l.startsWith('verify-1'))).toEqual(['verify-1', 'verify-1-recheck']);
-    expect(run.labels).not.toContain('watch-ci-2');
-    expect(run.result).toMatchObject({ status: 'blocked', stage: 'verify' });
+    for (const call of run.calls) {
+      expect(`${call.label}: ${/bun verify|journey|batch|wringer|verify gate/i.exec(call.prompt)}`).toBe(`${call.label}: null`);
+    }
+    for (const label of ['implement', 'publish-verify', 'fix-ci-1']) expect(run.prompt(label)).toMatch(skillSays);
   });
 
   test('more later doc changes than the cap stop the run', async () => {
     const paths = Array.from({ length: 21 }, (_, i) => `/repo/docs/page-${i}.md`);
     const run = await stageRun({
-      scan: verifyDocScan,
-      verify: (label) => ({ ...publishedVerify(label), docFilesChanged: paths }),
+      scan: { ...docScan, verifySkill: verifyScan.verifySkill },
+      ci: [red('docs'), green],
+      fix: () => ({ status: 'done', summary: 'Fixed.', docFilesChanged: paths }),
     });
-    expect(run.labels.filter((l) => l.startsWith('deslop-verify'))).toEqual([]);
+    expect(run.labels.filter((l) => l.startsWith('deslop-ci'))).toEqual([]);
     expect(run.result).toMatchObject({ status: 'blocked', stage: 'doc-check' });
+  });
+
+  test('a doc that a CI fix adds first gets the whole doc check, which pushes, and the body gains its tick lines', async () => {
+    const run = await stageRun({
+      ci: [red('docs'), green],
+      fix: () => ({ status: 'done', summary: 'Added the page.', docFilesChanged: [quotaDoc.path] }),
+    });
+    expect(run.labels.filter((l) => l.startsWith('ci-1-'))).toEqual(['ci-1-cold-read', 'ci-1-cold-answers', 'ci-1-deslop']);
+    expect(run.prompt('ci-1-deslop')).toContain('push with');
+    expect(run.prompt('ci-1-deslop')).toContain('.build-feature/ci-1-cold-answers.md');
+    expect(run.prompt('retick-ci-1')).toContain('when it has no Checks section, add one');
+    expect(run.result).toMatchObject({ status: 'ready', docCheck: { files: [quotaDoc.path] } });
+  });
+
+  test('a doc a CI fix adds after a deletion-only branch gets a cold read', async () => {
+    const run = await stageRun({
+      scan: { ...plainScan, deletedDocFiles: ['/repo/docs/old.md'] },
+      ci: [red('docs'), green],
+      fix: () => ({ status: 'done', summary: 'Added the page.', docFilesChanged: [quotaDoc.path] }),
+    });
+    expect(run.labels).toContain('ci-1-cold-read');
   });
 });
 
@@ -855,13 +768,13 @@ describe('build-feature models', () => {
       scan: { ...docScan, verifySkill: '/repo/.agents/skills/verify/SKILL.md' },
       openPrHashes: false,
       ci: [
-        { conclusion: 'green', failures: [] },
         { conclusion: 'red', failures: [{ check: 'docs', summary: 'a link is broken' }] },
         { conclusion: 'green', failures: [] },
       ],
       fix: () => ({ status: 'done', summary: 'Fixed the link.', docFilesChanged: [quotaDoc.path] }),
       args: { review: 'codex' },
     });
+    expect(run.labels.filter((l) => l.startsWith('verify-'))).toEqual([]);
     const models = Object.fromEntries(run.calls.map((c) => [c.label, c.opts.model]));
     expect(models).toEqual({
       implement: 'sonnet',
@@ -871,15 +784,14 @@ describe('build-feature models', () => {
       'cold-answers': 'sonnet',
       deslop: 'sonnet',
       'open-pr': 'sonnet',
+      'publish-verify': 'sonnet',
       'retick-open-pr': 'haiku',
       'watch-ci-1': 'haiku',
-            'verify-1': 'sonnet',
+      'fix-ci-1': 'sonnet',
+      'deslop-ci-1': 'sonnet',
+      'retick-ci-1': 'haiku',
+      'publish-verify-ci-1': 'sonnet',
       'watch-ci-2': 'haiku',
-      'fix-ci-2': 'sonnet',
-      'deslop-ci-2': 'sonnet',
-      'retick-ci-2': 'haiku',
-      'verify-3': 'sonnet',
-      'watch-ci-3': 'haiku',
     });
   });
 
@@ -926,12 +838,11 @@ describe('build-feature models', () => {
 });
 
 describe('build-feature resume', () => {
-  // A run that reaches every stage: review, docs, the PR, CI, verify, a CI fix after verify.
+  // A run that reaches every stage: review, docs, the PR, the publish step, CI and a CI fix.
   const fullRun = (args) =>
     stageRun({
       scan: { ...docScan, verifySkill: '/repo/.agents/skills/verify/SKILL.md' },
       ci: [
-        { conclusion: 'green', failures: [] },
         { conclusion: 'red', failures: [{ check: 'docs', summary: 'a link is broken' }] },
         { conclusion: 'green', failures: [] },
       ],
@@ -947,14 +858,14 @@ describe('build-feature resume', () => {
     'doc-check': 'scan-repo',
     'open-pr': 'open-pr',
     'watch-ci': 'watch-ci-1',
-    verify: 'verify-1',
   };
 
   test('two runs with the same args give every agent the same prompt and options', async () => {
     const first = await fullRun({});
     const second = await fullRun({});
     expect(second.calls.map(keyOf)).toEqual(first.calls.map(keyOf));
-    expect(first.labels).toContain('verify-3');
+    expect(first.labels).toContain('publish-verify');
+    expect(first.labels).toContain('fix-ci-1');
   });
 
   test('only the implement stage holds the plan, and every later stage names the plan file', async () => {
@@ -962,7 +873,7 @@ describe('build-feature resume', () => {
     expect(run.calls.filter((c) => c.prompt.includes(plan)).map((c) => c.label)).toEqual(['implement']);
     expect(run.prompt('implement')).toContain('write the plan below to .worktrees/quota-check/.build-feature/plan.md, byte for byte');
     expect(run.prompt('implement')).toContain('rev-parse --git-common-dir)/info/exclude');
-    for (const label of ['codex-review', 'fix-review-1', 'deslop', 'verify-1']) {
+    for (const label of ['codex-review', 'fix-review-1', 'deslop']) {
       if (run.labels.includes(label)) expect(run.prompt(label)).toContain('.worktrees/quota-check/.build-feature/plan.md');
     }
   });
@@ -992,6 +903,13 @@ describe('build-feature resume', () => {
   test('notes with no stage, or an unknown stage, stop the run at its argument check', async () => {
     await expect(stageRun({ args: { resumeNotes: notesText } })).rejects.toThrow('resumeNotes needs resumeFrom');
     await expect(stageRun({ args: { resumeNotes: notesText, resumeFrom: 'deploy' } })).rejects.toThrow('resumeFrom must be one of');
+  });
+
+  test('the removed verify stage is refused as a resume stage', async () => {
+    await expect(stageRun({ args: { resumeNotes: notesText, resumeFrom: 'verify' } })).rejects.toThrow(
+      'resumeFrom must be one of implement, review, doc-check, open-pr, watch-ci, got "verify"',
+    );
+    expect(loadMeta().whenToUse).not.toContain('"verify"');
   });
 });
 

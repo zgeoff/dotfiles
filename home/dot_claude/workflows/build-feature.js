@@ -1,18 +1,19 @@
 export const meta = {
   name: 'build-feature',
   description:
-    'Implement an agreed feature plan: the builder model (sonnet by default) builds on a worktree branch, Codex or Opus reviews the diff when asked, one fresh agent cold-reads the changed docs and one more fixes and deslops them, a PR opens once clean, the repo verify steps publish their report, haiku watches CI, with bounded fix loops at each gate',
+    'Implement an agreed feature plan: the builder model (sonnet by default) builds on a worktree branch, Codex or Opus reviews the diff when asked, one fresh agent cold-reads the changed docs and one more fixes and deslops them, a PR opens once clean, haiku watches CI, with bounded fix loops at each gate; in a repo with a verify skill the builder verifies its own change as that skill says, and the run publishes the verify report once the PR is open',
   whenToUse:
-    'After a feature plan has been agreed interactively. Load the build-feature skill first; it documents the args. Pass args: { plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], review?: "none" | "codex" | "opus", builderModel?: "haiku" | "sonnet" | "opus" | "fable", resumeNotes?: string, resumeFrom?: "implement" | "review" | "doc-check" | "open-pr" | "watch-ci" | "verify" }. A run cannot pause for conversation, so bake every decision into the plan. Returns the PR URL on success, or a failure report with the branch left in place.',
+    'After a feature plan has been agreed interactively. Load the build-feature skill first; it documents the args. Pass args: { plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], review?: "none" | "codex" | "opus", builderModel?: "haiku" | "sonnet" | "opus" | "fable", resumeNotes?: string, resumeFrom?: "implement" | "review" | "doc-check" | "open-pr" | "watch-ci" }. A run cannot pause for conversation, so bake every decision into the plan. Returns the PR URL on success, or a failure report with the branch left in place.',
   phases: [
     {
       title: 'Implement',
-      detail: 'the builder model (sonnet unless builderModel names another) implements the plan in a worktree',
+      detail:
+        'the builder model (sonnet unless builderModel names another) implements the plan in a worktree, and verifies the change as the repo\'s verify skill says when the repo has one',
     },
     {
       title: 'Review',
       detail:
-        'Skipped when review is "none"; otherwise haiku gets a Codex review (Opus fallback) of the diff and the builder model fixes blocking findings (max 2 rounds)',
+        'Skipped when review is "none"; otherwise haiku gets a Codex review (Opus fallback) of the diff and the builder model fixes blocking findings (max 2 rounds), checking again what each fix touches as the verify skill says',
     },
     {
       title: 'Doc check',
@@ -22,18 +23,14 @@ export const meta = {
     },
     {
       title: 'Open PR',
-      detail: 'sonnet rebases onto the base branch, pushes, opens (or readies) the PR, and ticks the Deslop and Cold read lines',
-      model: 'sonnet',
-    },
-    {
-      title: 'Verify',
       detail:
-        'Skipped when the repo has no verify skill; otherwise sonnet runs its verify steps and publishes the report to the PR, and after a later fix rechecks only the features the fix touches',
+        'sonnet rebases onto the base branch, pushes, opens (or readies) the PR, and ticks the Deslop and Cold read lines; when the repo has a verify skill, one more sonnet agent publishes the verify report as that skill says',
       model: 'sonnet',
     },
     {
       title: 'Watch CI',
-      detail: 'haiku watches checks and reticks the PR body; the builder model fixes red CI (max 2 rounds)',
+      detail:
+        'haiku watches checks and reticks the PR body; the builder model fixes red CI (max 2 rounds for the whole run), checks again what each fix touches and publishes the verify report again, as the verify skill says; a doc commit after a fix gets one more publish',
       model: 'haiku',
     },
   ],
@@ -46,7 +43,7 @@ const CODEX_TIMEOUT_SECONDS = 900;
 // files their context grows too large, so the run stops before the doc check.
 const MAX_DOC_FILES = 20;
 // The stages a resume can start its notes from, in the order the run reaches them.
-const STAGES = ['implement', 'review', 'doc-check', 'open-pr', 'watch-ci', 'verify'];
+const STAGES = ['implement', 'review', 'doc-check', 'open-pr', 'watch-ci'];
 
 const parsedArgs = typeof args === 'string' ? JSON.parse(args) : args;
 
@@ -83,9 +80,8 @@ const planFile = `${worktree}/.build-feature/plan.md`;
 
 /**
  * The resume notes join the prompts from the first agent of the `resumeFrom`
- * stage on, or of the first later stage when the run skips that one. A stage
- * the run revisits, such as CI after verify, keeps them, so the latch only
- * ever turns on. Every prompt before it stays byte-identical to the first
+ * stage on, or of the first later stage when the run skips that one. The latch
+ * only ever turns on. Every prompt before it stays byte-identical to the first
  * run's, and the Workflow tool replays those agents.
  */
 let notesOn = false;
@@ -126,6 +122,10 @@ const IMPLEMENT_SCHEMA = {
     blockedReason: {
       type: 'string',
       description: 'Only when status=blocked: what stopped progress and what is needed',
+    },
+    verified: {
+      type: 'string',
+      description: 'Only when the repo has a verify skill: one or two sentences on what you verified, or why you could not',
     },
   },
 };
@@ -323,106 +323,27 @@ const DOC_FILES_CHANGED = {
   description: 'Each doc or skill file, by the doc rule in the prompt, that your commits changed, as an absolute path',
 };
 
-const CI_FIX_SCHEMA = {
-  ...FIX_SCHEMA,
-  properties: { ...FIX_SCHEMA.properties, docFilesChanged: DOC_FILES_CHANGED },
-};
-
-const VERIFY_SCHEMA = {
+const PUBLISH_SCHEMA = {
   type: 'object',
-  required: ['status', 'unverified', 'verdicts', 'head'],
+  required: ['ok'],
   properties: {
-    status: {
-      enum: ['published', 'blocked'],
-      description: 'published once the report is in the PR description',
+    ok: {
+      type: 'boolean',
+      description: 'True once the verify report is published for the PR as the verify skill says, an empty report included',
     },
-    unverified: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['feature', 'reason'],
-        properties: { feature: { type: 'string' }, reason: { type: 'string' } },
-      },
-      description: 'Each changed feature with no current verdict, with the end state you expected and what you got',
-    },
-    verdicts: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['feature', 'verdict'],
-        properties: { feature: { type: 'string' }, verdict: { type: 'string', description: 'As the report names it, such as verified' } },
-      },
-      description: 'Each feature in the published report, with its verdict',
-    },
-    head: { type: 'string', description: 'Short hash of the HEAD the report was published at' },
-    docFilesChanged: DOC_FILES_CHANGED,
-    blockedReason: { type: 'string' },
+    reason: { type: 'string', description: 'Only when ok=false: what stopped the publish, and what the caller needs to publish by hand' },
   },
 };
 
-const VERIFY_RUN_SCHEMA = {
-  type: 'object',
-  required: ['verdicts', 'unmatched', 'skipped', 'remaining'],
+const CI_FIX_SCHEMA = {
+  ...FIX_SCHEMA,
   properties: {
-    batch: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Only the first agent returns it: the features you took to run, the first ones of the list',
-    },
-    remaining: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Only the first agent fills it: the changed features without a current verdict that you did not take, in order. Empty when you took them all, and for every later agent',
-    },
-    verdicts: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['feature', 'verdict'],
-        properties: { feature: { type: 'string' }, verdict: { type: 'string', description: 'done, for a feature whose end state matched' } },
-      },
-      description: 'Each feature you recorded a verdict for',
-    },
-    unmatched: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['feature', 'reason'],
-        properties: { feature: { type: 'string' }, reason: { type: 'string', description: 'The end state you expected and what you got' } },
-      },
-      description: 'Each feature that ran and did not match',
-    },
-    skipped: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['feature', 'command', 'errorCode'],
-        properties: {
-          feature: { type: 'string' },
-          command: { type: 'string', minLength: 1, description: 'The command that failed' },
-          errorCode: { type: 'string', minLength: 1, description: 'The failure\'s error.code' },
-        },
-      },
-      description: 'Each feature you skipped, and only for a failure that stopped it',
-    },
+    ...FIX_SCHEMA.properties,
     docFilesChanged: DOC_FILES_CHANGED,
-    status: { enum: ['published', 'blocked'], description: 'Only when you published: published once the report is in the PR description' },
-    head: { type: 'string', description: 'Short hash of the HEAD the report was run or published at' },
-    reportVerdicts: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['feature', 'verdict'],
-        properties: { feature: { type: 'string' }, verdict: { type: 'string', description: 'As the report names it' } },
-      },
-      description: 'Only when you published: each feature in the published report, with its verdict',
+    verifyPublish: {
+      ...PUBLISH_SCHEMA,
+      description: 'Only when the repo has a verify skill: how your last publish of the verify report went',
     },
-    unverified: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Only when you published: each changed feature the report command still marks as having no current verdict, after you published',
-    },
-    blockedReason: { type: 'string' },
   },
 };
 
@@ -460,21 +381,28 @@ const CLASSIFY = `Classify each finding:
 - minor: real but non-blocking improvements. Report them; they will be surfaced to the human reviewer, not fixed here.`;
 
 /**
- * The plan may list verify items. The verify stage runs them after the PR
- * opens, so no review round can satisfy them.
+ * A repo's verify skill publishes its report to the PR, outside the diff, so
+ * no review round can read it.
  */
-const VERIFY_SCOPE = `The plan's verify items (running journeys, their verdicts, the published report) belong to the verify stage, which runs after the PR opens. A reviewer never raises them as a finding, and a fixer never runs journeys.`;
+const REPORT_SCOPE = `The published verify report is not in the diff, so a reviewer raises no finding about it.`;
+
+/** How to tell a repo has a verify skill, for an agent that runs before the scout. */
+const HAS_VERIFY_SKILL = `AGENTS.md or CLAUDE.md names it, or \`.agents/skills/verify/\` or \`.claude/skills/verify/\` exists`;
+
+/** Keeps the verdicts current after a fixer changes code. */
+const RECHECK = `check again what the fix touches as that skill says, before the fix's commit`;
+const RECHECK_RULE = `After a fix changes code, and when the repo has a verify skill (${HAS_VERIFY_SKILL}), load it, and ${RECHECK}.`;
 
 const opusReviewPrompt = `You are reviewing an unpushed feature branch before it becomes a PR. Repo root is the current directory; the branch lives in the worktree at ${worktree}. Read AGENTS.md first and load the skills it names for code and tests; their conventions are binding, and convention violations that tooling cannot catch are in scope.
 
-Review the full diff (\`git -C ${worktree} diff origin/${base}...HEAD\`) and read surrounding source where the diff alone is ambiguous. The plan this branch implements is in ${planFile}: read it first. ${VERIFY_SCOPE}
+Review the full diff (\`git -C ${worktree} diff origin/${base}...HEAD\`) and read surrounding source where the diff alone is ambiguous. The plan this branch implements is in ${planFile}: read it first. ${REPORT_SCOPE}
 
 ${CLASSIFY}
 Do not modify any files. No praise, no restating the diff.`;
 
 const codexReviewPrompt = `Get a Codex review of the feature branch in the worktree at ${worktree}, and return its findings. Do not review the code yourself, and do not modify any files.
 
-1. Load the \`second-opinion\` skill, and write the prompt for a review as its "Write the prompt" and "Ask for a reply shape" sections say. First run \`git -C ${worktree} fetch origin\`, so origin/${base} is current. The diff command for the prompt is \`git diff origin/${base}...HEAD\`. The rules to paste come from the repo's AGENTS.md and the skills it names, for the files the diff touches. The plan in ${planFile} says what the change is for: in the prompt, tell Codex to read \`.build-feature/plan.md\` in the worktree, and never paste the plan. ${VERIFY_SCOPE} Put that rule in the prompt. When a previous round's findings are listed at the end, ask Codex to check only those fixes, and to raise no new findings.
+1. Load the \`second-opinion\` skill, and write the prompt for a review as its "Write the prompt" and "Ask for a reply shape" sections say. First run \`git -C ${worktree} fetch origin\`, so origin/${base} is current. The diff command for the prompt is \`git diff origin/${base}...HEAD\`. The rules to paste come from the repo's AGENTS.md and the skills it names, for the files the diff touches. The plan in ${planFile} says what the change is for: in the prompt, tell Codex to read \`.build-feature/plan.md\` in the worktree, and never paste the plan. ${REPORT_SCOPE} Put that rule in the prompt. When a previous round's findings are listed at the end, ask Codex to check only those fixes, and to raise no new findings.
 2. From inside the worktree, run the Codex command from the skill's commands reference, wrapped in \`timeout ${CODEX_TIMEOUT_SECONDS}\`, with the prompt and reply files in a scratch folder outside the worktree. Run it in the background and wait for it.
 3. If \`codex\` is not installed, exits non-zero, hits the timeout, or writes no reply, return ran=false with the reason and an empty findings list. Don't fall back to another model yourself: the workflow does that.
 4. Otherwise return ran=true, and map each Codex finding into the findings list, keeping its file and line. Skip the skill's "After the answer" steps: a later stage fixes the findings.
@@ -516,7 +444,9 @@ ${JSON.stringify(blocking, null, 2)}
 
 ${FIX_RULES}
 
-The plan the branch implements, for context, is in ${planFile}. ${VERIFY_SCOPE}
+The plan the branch implements, for context, is in ${planFile}.
+
+${RECHECK_RULE} Do not publish the verify report: a later stage does that.
 
 Commit the fixes (hooks must pass). Do not push.${notes()}`;
 }
@@ -600,7 +530,7 @@ async function runReviewGate() {
 }
 
 /**
- * Finds what the doc check and the verify stage need, since the script can't
+ * Finds what the doc check and the publish step need, since the script can't
  * read the repo: the changed doc files by the repo's own rule, the skills that
  * check them, the PR template's tick lines, and the verify skill.
  */
@@ -773,14 +703,14 @@ async function retick(prRef, prRepo, ticks, rebased, label) {
 - [x] Deslop (${ticks.deslop})
 - [x] Cold read (${ticks.coldRead})
 ${mapping}
-Replace the existing Deslop and Cold read lines in place. When the body has no such lines, add them to its Checks section, and when it has no Checks section, add one where the repo's PR template puts it, with the template's other lines, such as \`- [ ] chex\`. Leave every other line as it is, including the report between the \`wringer:report\` markers and the chex line. Hold the body in a file only this run uses, made with \`mktemp\`, and write it with \`gh pr edit ${prRef} -R ${prRepo} --body-file <file>\`. Return the two hashes the body now names.${notes()}`,
+Replace the existing Deslop and Cold read lines in place. When the body has no such lines, add them to its Checks section, and when it has no Checks section, add one where the repo's PR template puts it, with the template's other lines, such as \`- [ ] chex\`. Leave every other line as it is, including the published verify report and the chex line. Hold the body in a file only this run uses, made with \`mktemp\`, and write it with \`gh pr edit ${prRef} -R ${prRepo} --body-file <file>\`. Return the two hashes the body now names.${notes()}`,
     { label, model: 'haiku', effort: 'low', schema: RETICK_SCHEMA, phase: 'Watch CI' },
   );
 }
 
 phase('Implement');
 enterStage('implement');
-const verifyGate =
+const repoChecks =
   verifyCommands && verifyCommands.length > 0
     ? `\nThe affected-scope gates miss cross-cutting breakage. Before your final commit, additionally run each of these from the worktree and get it green:\n${verifyCommands.map((c) => `- \`${c}\``).join('\n')}\n`
     : '';
@@ -796,7 +726,9 @@ The plan:
 ${plan}
 
 Implement the plan completely, including tests for new behaviour. Commit in logical increments. Pre-commit hooks often only fix lint and format on staged files, which proves nothing about types or behaviour. Before your final commit, run the repo's typecheck and the tests your change affects, as its docs describe, and get them green: later stages expect a branch that already passes.
-${verifyGate}
+${repoChecks}
+When the repo has a verify skill (${HAS_VERIFY_SKILL}), load it, and before your final commit verify the change as that skill says: drive what the change touches in the running app, record the verdict, and update the feature file when the change adds or changes behaviour. Stop the app when you are done, as the skill says. Do not publish the report: that needs an open PR, and a later stage does it. Return in verified one or two sentences on what you verified, or why you could not. When the repo has no verify skill, skip this paragraph.
+
 Do not push and do not open a PR; later stages handle that.${notes()}`,
   { label: 'implement', model: builderModel, schema: IMPLEMENT_SCHEMA },
 );
@@ -819,6 +751,7 @@ if (impl.status === 'blocked') {
   };
 }
 log(`Implemented: ${impl.summary}`);
+if (impl.verified) log(`Verified by the builder: ${impl.verified}`);
 
 let reviewSummary = { reviewedBy: [], minorFindings: [] };
 if (reviewer === 'none') {
@@ -885,14 +818,15 @@ let ticks = docCheck ? docCheck.ticks : null;
 // A later doc check, for a doc that only a later commit adds, turns the ticks on.
 const tickLinesOn = () => Boolean(ticks && scan.checkLines);
 const tickLines = tickLinesOn();
-let verifyResult = null;
+// What the publish step did: null when the repo has no verify skill.
+let verifyPublish = null;
 
 /** The fields every later result carries. */
 function extras() {
   return {
     ...reviewSummary,
     docCheck: docCheck ? { ...docCheck, ticks } : null,
-    verify: verifyResult,
+    verifyPublish,
   };
 }
 
@@ -910,7 +844,7 @@ When the rebase in step 1 rewrote commits, find each commit's copy as follows. $
   checksSpec = `Write the Checks section as the template says.`;
 }
 const verifySpec = scan.verifySkill
-  ? 'Leave the Verification section as the template gives it, markers and all: a later stage publishes the verify report into it.'
+  ? 'Leave the Verification section as the template gives it, markers and all: the publish step puts the verify report there.'
   : 'The repo has no verify skill: write the Verification section, when the template has one, as the template says for that case.';
 const prBodySpec = `Write the PR body from the repo's PR template and the branch's actual final diff (\`git -C ${worktree} diff origin/${base}...HEAD\`) — do not paraphrase second-hand summaries${issue ? `, starting with \`Closes #${issue}\`` : ''}. Hold the body in a file only this run uses: create it with \`mktemp\` and pass it with \`--body-file\`. Never write it to a fixed path such as \`/tmp/body.md\`: other runs write there at the same time, and a PR can get another run's body.
 
@@ -1016,172 +950,37 @@ async function followDocChanges(docFilesChanged, rebased, tag) {
   return { pushed: moved };
 }
 
-const VERIFY_BATCH_SIZE = 12;
-
-/**
- * The first verify run. The first agent runs `bun verify report`, runs the
- * first batch of changed features itself, and publishes when none are left, so
- * a small list costs one agent. When features are left it returns them, and
- * the script starts a fresh agent for each next batch, one after another,
- * because the repo's verify target is shared in the worktree. The agent with
- * the last batch publishes the report and ends the run. Returns what the
- * single verify agent returns.
- */
-async function runVerifyBatches(label) {
-  const where = `for PR #${pr.number} in ${prRepo}, from the worktree at ${scan.worktreePath}`;
-  const runRules = (kind) => `Run every feature in ${kind}, one at a time. Use the order the verify skill sets for them, and this order when it sets none. Record \`done\` for each one whose end state matches. You must run every feature in ${kind}. Skip one only for a failure that stops it, and then report the feature in skipped with the command that failed and its \`error.code\`. A feature that ran and did not match goes in unmatched with the end state you expected and what you got. Return each verdict you recorded in verdicts.`;
-  const publishRules = `Publish the report into PR #${pr.number} as the skill says, then end the verify run as the skill says for the target in use, which is \`bun verify down\` unless the skill says otherwise. Return status=blocked with the reason in blockedReason when that teardown fails or you could not publish. Pass \`-R ${prRepo}\` to every \`gh\` command. Commits since a verdict can make it stale, so run \`bun verify report\` after you publish, return each feature in the published report with its verdict in reportVerdicts, and each changed feature it still marks as having no current verdict in unverified. Return the short hash of the HEAD you published at in head.`;
-  const tail = `${REPO_RULES}
-When the skill says to fix the app's code, fix it, commit (hooks must pass), and push without force. Never print a token or a secret.
-
-${docRuleLine}
-Return docFilesChanged for your commits.${notes()}`;
-  const verdicts = new Map();
-  const reasons = new Map();
-  const docFiles = new Set();
-  const take = (r, batch) => {
-    // A batch can only answer for the features it was given.
-    for (const d of (r && r.verdicts) || []) if (batch.includes(d.feature)) verdicts.set(d.feature, d);
-    for (const u of (r && r.unmatched) || []) reasons.set(u.feature, u.reason);
-    for (const u of (r && r.skipped) || []) {
-      reasons.set(u.feature, `skipped after ${u.command || 'a failure with no command'} failed with error.code ${u.errorCode || '(none given)'}`);
-    }
-    for (const f of (r && r.docFilesChanged) || []) docFiles.add(f);
-    if (!r) for (const f of batch) reasons.set(f, 'the batch agent died or was skipped');
-  };
-  const first = await agent(
-    `Run the verify journeys that need a run ${where}. Load the verify skill at ${scan.verifySkill} and follow it. Run \`bun verify report\` as the skill says, from inside the worktree. Take each changed feature that has no current verdict, in the order the verify skill runs journeys, and in the order the report lists them when the skill sets none, and each feature the plan in ${planFile} names that has no current verdict. Run the first ${VERIFY_BATCH_SIZE} of them yourself, and return them in batch. ${runRules('your batch')}
-
-When none are left, publish the report yourself. ${publishRules}
-
-When features are left, return them in remaining, in order, and return the short hash of HEAD in head. Do not publish the report, and do not run \`bun verify down\`: the agent with the last batch does both.
-${tail}`,
-    { label, model: 'sonnet', schema: VERIFY_RUN_SCHEMA, phase: 'Verify' },
-  );
-  if (!first) return null;
-  // When the agent leaves out batch, fall back on every feature it answered for.
-  const answered = [...(first.verdicts || []), ...(first.unmatched || []), ...(first.skipped || [])].map((d) => d.feature);
-  const firstBatch = [...new Set(first.batch && first.batch.length ? first.batch : answered)];
-  const left = [...new Set(first.remaining || [])].filter((f) => !firstBatch.includes(f));
-  const features = [...firstBatch, ...left];
-  const batches = [];
-  for (let i = 0; i < left.length; i += VERIFY_BATCH_SIZE) batches.push(left.slice(i, i + VERIFY_BATCH_SIZE));
-  log(`Verify runs ${features.length} feature(s) in ${1 + batches.length} agent(s)`);
-  take(first, firstBatch);
-  let published = left.length === 0 ? first : null;
-  // One batch at a time: the repo's verify target is shared in the worktree.
-  for (const [i, batch] of batches.entries()) {
-    const last = i === batches.length - 1;
-    const r = await agent(
-      `Run these verify journeys ${where}. Load the verify skill at ${scan.verifySkill} and follow it for each one:
-
-${batch.map((f) => `- ${f}`).join('\n')}
-
-${runRules('the list')}
-${last ? `\nYou have the last batch, so publish the report yourself when you have run the list. ${publishRules}\n\nThese are the verdicts the earlier batches recorded:\n\n${JSON.stringify([...verdicts.values()], null, 2)}${(() => { const open = features.filter((f) => !batch.includes(f) && (!verdicts.has(f) || verdicts.get(f).verdict !== 'done')).map((f) => ({ feature: f, reason: reasons.get(f) || 'not run' })); return open.length ? `\n\nThese earlier features have no verdict, so leave them out of the report as the skill says:\n\n${JSON.stringify(open, null, 2)}` : ''; })()}\n\nLeave out of the report each feature in your own list that has no \`done\` verdict, as the skill says.` : 'Do not publish the report, and do not run `bun verify down`: the agent with the last batch does both.'}
-${tail}`,
-      { label: `${label}-batch-${i + 2}`, model: 'sonnet', schema: VERIFY_RUN_SCHEMA, phase: 'Verify' },
-    );
-    take(r, batch);
-    if (last) published = r;
+/** Records the latest publish of the verify report, whoever made it. */
+function recordPublish(published, who) {
+  if (published && published.ok) {
+    verifyPublish = { ok: true };
+    log(`Verify report published to ${pr.url}`);
+  } else {
+    const reason = published ? published.reason || `${who} gave no reason` : `${who} died or was skipped`;
+    verifyPublish = { ok: false, reason };
+    log(`Verify report not published (${reason}); carrying on to CI`);
   }
-  if (!published) return null;
-  const unverified = features
-    .filter((f) => !verdicts.has(f) || verdicts.get(f).verdict !== 'done')
-    .map((f) => ({ feature: f, reason: reasons.get(f) || 'not run' }));
-  // The report on disk is the truth: a later batch's commit can make an earlier verdict stale.
-  const stale = (published.unverified || []).filter((f) => !unverified.some((u) => u.feature === f));
-  // A batch's `done` counts only when the published report keeps it. Verdicts for features outside the list come from the report alone.
-  const listedSet = new Set(features);
-  const merged = new Map();
-  for (const d of published.reportVerdicts || []) {
-    if (!listedSet.has(d.feature) || (verdicts.get(d.feature) || {}).verdict === 'done') merged.set(d.feature, d);
-  }
-  for (const f of stale) merged.delete(f);
-  const missing = features.filter((f) => verdicts.has(f) && !merged.has(f) && !stale.includes(f));
-  const lost = [...stale, ...missing];
-  // An agent that never published returns no status, which blocks the run. So does a published report with no list of verdicts or of unverified features, because an empty list is not a proof.
-  const incomplete = published.status === 'published' && !(Array.isArray(published.reportVerdicts) && Array.isArray(published.unverified));
-  const status = incomplete ? 'blocked' : published.status || 'blocked';
-  return {
-    status,
-    unverified: [...unverified, ...lost.map((feature) => ({ feature, reason: 'the verdict is stale or missing from the published report' }))],
-    verdicts: [...merged.values()],
-    head: published.head || first.head || '',
-    docFilesChanged: [...docFiles],
-    blockedReason: published.blockedReason || (incomplete ? 'the publishing agent returned no list of report verdicts or of unverified features' : published.status ? undefined : 'the agent that held the last batch did not publish the report'),
-  };
 }
 
 /**
- * Runs the repo's verify steps and publishes the report into the PR. A rerun,
- * after a CI fix or after the doc follow-up pushes, gets the earlier verdicts
- * and the commit they were recorded at, and rechecks only the features the
- * commits since then touch. `rebased` says a rebase rewrote that commit.
+ * Publishes the verify report with one agent. A failed publish never stops
+ * the run: the caller can publish by hand, and CI still runs.
  */
-async function runVerify(round, recheck = false, rebased = false) {
-  const earlier = verifyResult && verifyResult.head ? verifyResult : null;
-  if (verifyResult && !earlier) log('The last verify run returned no head, so the rerun checks the stale or missing verdicts');
-  let scope = 'check each feature the branch changes, and each feature the plan in ' + planFile + ' names, record each verdict';
-  let rerun = '';
-  if (earlier && !rebased) {
-    scope = 'check only the features the commits since the last report touch, record each verdict';
-    rerun = `\n\nA previous run published a report, with the verdicts below, recorded at commit ${earlier.head}. Commits have been pushed since. Find the features they touch with the verify skill's report command against that commit, such as \`bun verify report --base ${earlier.head}\`, and check each feature it marks changed, and each feature whose verdict is now stale or missing. Keep every other verdict as it is, and never run the whole journey set again.\n\nThe earlier verdicts:\n\n${JSON.stringify(earlier.verdicts, null, 2)}`;
-  } else if (round > 1 || recheck) {
-    // A rebase rewrote the recorded commit, and a conflict resolution may sit
-    // inside its copy, so only the verdicts' own staleness is safe to trust.
-    scope = 'check only the features whose verdict is now stale or missing, record each verdict';
-    const kept = earlier ? `\n\nThe earlier verdicts:\n\n${JSON.stringify(earlier.verdicts, null, 2)}` : '';
-    rerun = `\n\nA previous run published a report, and commits have been pushed since${rebased ? ', including a rebase' : ''}. Keep every other verdict as it is, and never run the whole journey set again.${kept}`;
-  }
-  const label = recheck ? `verify-${round}-recheck` : `verify-${round}`;
-  const firstRun = !earlier && round === 1 && !recheck;
-  const v = firstRun ? await runVerifyBatches(label) : await agent(
-    `Run the repo's verify steps for PR #${pr.number} in ${prRepo}, from the worktree at ${scan.worktreePath}. Load the verify skill at ${scan.verifySkill} and follow it: ${scope}, then publish the report into PR #${pr.number} as the skill says. Run each command from inside the worktree, and pass \`-R ${prRepo}\` to every \`gh\` command.${rerun}
-${REPO_RULES}
-When the skill says to fix the app's code, fix it, commit (hooks must pass), and push without force. Never print a token or a secret.
+async function publishReport(label, phaseTitle) {
+  const published = await agent(
+    `Publish the verify report for PR #${pr.number} in ${prRepo}, from the worktree at ${scan.worktreePath}. Load the repo's verify skill at ${scan.verifySkill}, and publish the report as that skill says. The agent that built the change has already verified it and recorded the verdicts, so publish what is recorded. Publish whatever the skill says to publish, an empty report included: a change can have nothing to verify.
 
-${docRuleLine}
-Return docFilesChanged for your commits, each changed feature left with no current verdict in unverified, each feature's verdict in the published report in verdicts, and the short hash of the HEAD you published at in head. Return status=blocked with the reason when you could not publish.${notes()}`,
-    { label, model: 'sonnet', schema: VERIFY_SCHEMA, phase: 'Verify' },
+When the verify skill marks a recorded verdict stale, such as after a rebase rewrote the commits, check again only those features as the skill says, record their verdicts, then publish. Verify nothing else. Change no file in the repo beyond what that check records, and commit and push nothing. Run each command from inside the worktree, and pass \`-R ${prRepo}\` to every \`gh\` command. Never print a token or a secret.
+
+Return ok=true once the report is published as the skill says, however few verdicts it holds. Return ok=false, with what stopped you in reason, only when the skill's publish command fails, or when you can't check a stale verdict again.${notes()}`,
+    { label, model: 'sonnet', schema: PUBLISH_SCHEMA, phase: phaseTitle },
   );
-  if (!v) return { stop: { status: 'failed', stage: 'verify', branch, worktree, pr: pr.url, reason: 'verify agent died or was skipped', ...extras() } };
-  // A rerun reports only what it rechecked, so the earlier verdicts carry forward.
-  const verdicts = new Map(((earlier && earlier.verdicts) || []).map((d) => [d.feature, d]));
-  for (const d of v.verdicts || []) verdicts.set(d.feature, d);
-  verifyResult = { status: v.status, unverified: v.unverified, head: v.head || '', verdicts: [...verdicts.values()] };
-  // Its pushed doc commits need their ticks moved, even when it blocks.
-  const followed = await followDocChanges(v.docFilesChanged, false, label);
-  if (followed.stop) return followed;
-  if (v.status === 'blocked' || v.unverified.length > 0) {
-    return {
-      stop: {
-        status: 'blocked',
-        stage: 'verify',
-        branch,
-        worktree,
-        pr: pr.url,
-        reason: v.status === 'blocked' ? v.blockedReason : `${v.unverified.length} changed feature(s) have no verdict`,
-        ...extras(),
-      },
-    };
-  }
-  if (followed.pushed && recheck) {
-    return {
-      stop: {
-        status: 'blocked',
-        stage: 'verify',
-        branch,
-        worktree,
-        pr: pr.url,
-        reason: 'the verify recheck changed docs again, and the deslop push after it may have made a verdict stale',
-        ...extras(),
-      },
-    };
-  }
-  if (followed.pushed) return runVerify(round, true);
-  return {};
+  recordPublish(published, 'the publish agent');
 }
+
+// The report needs an open PR, so it is published here, before the first CI
+// watch.
+if (scan.verifySkill) await publishReport('publish-verify', 'Open PR');
 
 // The open-PR agent didn't confirm the hashes it ticked, so check them now.
 if (ticksUnconfirmed) {
@@ -1189,22 +988,8 @@ if (ticksUnconfirmed) {
   if (confirmed.stop) return confirmed.stop;
 }
 
-// CI goes green first, then verify runs once. A CI fix after verify reruns
-// only the features its diff touches.
-const beforeVerify = await watchUntilGreen(Boolean(scan.verifySkill), 0, 0);
-if (beforeVerify.stop) return beforeVerify.stop;
-
-if (scan.verifySkill) {
-  phase('Verify');
-  enterStage('verify');
-  const verified = await runVerify(1);
-  if (verified.stop) return verified.stop;
-  log(`Verify report published to ${pr.url}`);
-  const afterVerify = await watchUntilGreen(false, beforeVerify.rounds, beforeVerify.fixes);
-  if (afterVerify.stop) return afterVerify.stop;
-} else {
-  log('Verify skipped: the repo has no verify skill');
-}
+const watched = await watchUntilGreen();
+if (watched.stop) return watched.stop;
 
 return {
   status: 'ready',
@@ -1217,21 +1002,27 @@ return {
 };
 
 /**
- * Watches CI and sends a fixer until it is green. While gatePending, the verify
- * gate's failure is expected, because no report is published yet. After verify,
- * a fix reruns verify, which checks only the features the fix touches.
+ * Watches CI and sends a fixer until it is green, for at most MAX_FIX_ROUNDS
+ * fixes in the whole run. Every check counts the same way.
  */
-async function watchUntilGreen(gatePending, roundsSoFar, fixesSoFar) {
-// The fix budget counts fixes, so a green watch before verify spends none of it.
-let fixes = fixesSoFar;
+async function watchUntilGreen() {
+// The fix budget counts fixes, so a green watch spends none of it.
+let fixes = 0;
 phase('Watch CI');
 enterStage('watch-ci');
-const gateLine = gatePending
-  ? '\n\nNo verify report is published yet, so the verify gate check (its name contains "verify" and "gate") is expected to fail: count it as passed, and never list it as a failure.'
+// In a repo with a verify skill, the fixer keeps the verdicts and the report current.
+const verifyRules = scan.verifySkill
+  ? `
+
+The repo has a verify skill at ${scan.verifySkill}. After a fix changes code, load it, and ${RECHECK}. After your push, publish the verify report again as the skill says.
+
+When a failing check comes from the repo's verify setup, read the verify skill, verify what the check names as the skill says, and publish the report as the skill says. Push nothing unless code changed.
+
+Return verifyPublish for your last publish: ok=true once the report is published, or ok=false with what stopped you in reason.`
   : '';
-for (let round = roundsSoFar; ; round++) {
+for (let round = 0; ; round++) {
   const ci = await agent(
-    `Watch CI for PR #${pr.number} in ${prRepo} until every check completes.${gateLine} Pass \`-R ${prRepo}\` to every \`gh\` command: your shell may start in another repo's folder. Run \`gh pr checks ${pr.number} -R ${prRepo} --watch\` with a 600000ms timeout; if the command times out while checks are still pending, simply run it again — loop until it exits on its own.
+    `Watch CI for PR #${pr.number} in ${prRepo} until every check completes. Pass \`-R ${prRepo}\` to every \`gh\` command: your shell may start in another repo's folder. Run \`gh pr checks ${pr.number} -R ${prRepo} --watch\` with a 600000ms timeout; if the command times out while checks are still pending, simply run it again — loop until it exits on its own.
 
 If \`gh pr checks\` reports no checks at all (it can exit immediately), do NOT assume green: run \`gh pr view ${pr.number} -R ${prRepo} --json mergeable,mergeStateStatus\`. If the PR is CONFLICTING, return conclusion=red with a single failures entry using check "merge-conflict" and what gh reported as the summary. If it is mergeable and checks simply have not started yet, wait briefly and watch again. If the repo has no CI at all, return conclusion=green.
 
@@ -1255,7 +1046,7 @@ When all checks have completed: if everything passed, return conclusion=green wi
       ...extras(),
     } };
 
-  if (ci.conclusion === 'green') return { rounds: round + 1, fixes };
+  if (ci.conclusion === 'green') return {};
   if (fixes >= MAX_FIX_ROUNDS) {
     return { stop: {
       status: 'ci-failed',
@@ -1279,7 +1070,7 @@ ${JSON.stringify(ci.failures, null, 2)}
 
 If a failure's check is "merge-conflict", the branch has fallen behind ${base}: \`git -C ${worktree} fetch origin\`, rebase onto origin/${base}, resolve conflicts faithfully to both sides' intent (reinstall dependencies in the worktree if their manifests changed), push with \`--force-with-lease\` — that flag is allowed for this case ONLY — and return resolvedConflicts=true if you resolved conflicts by hand.
 
-For every other failure, commit the fixes (hooks must pass) and push to the existing branch without force.
+For every other failure, commit the fixes (hooks must pass) and push to the existing branch without force.${verifyRules}
 
 ${docRuleLine}
 Return docFilesChanged for your commits.${notes()}`,
@@ -1305,12 +1096,14 @@ Return docFilesChanged for your commits.${notes()}`,
   }
   fixes += 1;
   if (fix.resolvedConflicts) rebaseConflicts = true;
+  // The fixer published after its push, so its outcome replaces the earlier one.
+  if (scan.verifySkill) {
+    recordPublish(fix.verifyPublish || { ok: false, reason: 'the CI fixer did not say whether it published the report' }, 'the CI fixer');
+  }
   const rebased = ci.failures.some((f) => f.check === 'merge-conflict');
   const followed = await followDocChanges(fix.docFilesChanged, rebased, `ci-${round + 1}`);
   if (followed.stop) return { stop: { ...followed.stop, rebaseConflicts } };
-  if (scan.verifySkill && !gatePending) {
-    const verified = await runVerify(round + 2, false, rebased);
-    if (verified.stop) return { stop: { ...verified.stop, rebaseConflicts } };
-  }
+  // A doc commit after the fixer's publish leaves the report a commit behind.
+  if (followed.pushed && scan.verifySkill) await publishReport(`publish-verify-ci-${round + 1}`, 'Watch CI');
 }
 }
