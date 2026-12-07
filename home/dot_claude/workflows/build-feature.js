@@ -396,7 +396,7 @@ const HAS_VERIFY_SKILL = `AGENTS.md or CLAUDE.md names it, or \`.agents/skills/v
 const DOC_CHECK_LATER = `A later stage of this run gives every changed doc and skill file one cold read by fresh agents, fixes what the read finds and deslops. So run no cold read and no deslop yourself, even where the repo's rules ask for one, and never return status=blocked for want of one.`;
 
 /** The same for the CI fixer, whose doc changes get what `followDocChanges` gives them. */
-const DOC_CHECK_AFTER_FIX = `After your push, this run deslops each doc or skill file your commits changed, with fresh agents, and gives it a cold read when the run has not yet read any doc. So run no cold read and no deslop yourself, even where the repo's rules ask for one, and never return status=blocked for want of one.`;
+const DOC_CHECK_AFTER_FIX = `After your push, fresh agents of this run deslop each doc or skill file your commits changed, and cold-read each one that no cold reader of this run has read. So run no cold read and no deslop yourself, even where the repo's rules ask for one, and never return status=blocked for want of one.`;
 
 /** Keeps the verdicts current after a fixer changes code. */
 const RECHECK = `check again what the fix touches as that skill says, before the fix's commit`;
@@ -589,35 +589,41 @@ function folderOf(path) {
 }
 
 /**
- * Splits the doc files into groups of DOC_GROUP_SIZE or fewer, in the scout's
- * order. A folder that fits one group stays whole, and a larger folder fills
- * group after group. DOC_GROUP_SIZE files or fewer make one group.
+ * Splits the doc files into the fewest groups of DOC_GROUP_SIZE or fewer that
+ * hold them all. Folders are placed largest first, each whole in the first
+ * group with room for it. A folder that fits no group whole fills the room the
+ * groups have left, as does a folder larger than one group. Each group lists
+ * its files in the scout's order.
  */
 function groupDocFiles(files) {
-  if (files.length <= DOC_GROUP_SIZE) return [files];
+  const groups = Array.from({ length: Math.max(1, Math.ceil(files.length / DOC_GROUP_SIZE)) }, () => []);
+  const order = new Map(files.map((file, i) => [file, i]));
   const folders = new Map();
   for (const file of files) {
     const folder = folderOf(file.path);
     if (!folders.has(folder)) folders.set(folder, []);
     folders.get(folder).push(file);
   }
-  const groups = [];
-  let group = [];
-  for (const folder of folders.values()) {
-    if (folder.length <= DOC_GROUP_SIZE && group.length + folder.length > DOC_GROUP_SIZE) {
-      groups.push(group);
-      group = [];
+  const room = (group) => DOC_GROUP_SIZE - group.length;
+  const spread = (folder) => {
+    let next = 0;
+    for (const group of groups) {
+      const taken = folder.slice(next, next + room(group));
+      group.push(...taken);
+      next += taken.length;
     }
-    for (const file of folder) {
-      if (group.length === DOC_GROUP_SIZE) {
-        groups.push(group);
-        group = [];
-      }
-      group.push(file);
-    }
+  };
+  // A stable sort, so folders of one size keep the scout's order.
+  const largestFirst = [...folders.values()].sort((a, b) => b.length - a.length);
+  const split = [];
+  for (const folder of largestFirst) {
+    const whole = groups.find((group) => room(group) >= folder.length);
+    if (whole) whole.push(...folder);
+    else if (folder.length > DOC_GROUP_SIZE) spread(folder);
+    else split.push(folder);
   }
-  if (group.length > 0) groups.push(group);
-  return groups;
+  for (const folder of split) spread(folder);
+  return groups.map((group) => group.sort((a, b) => order.get(a) - order.get(b)));
 }
 
 function listDocFiles(files) {
@@ -986,11 +992,12 @@ if (tickLines && pr.deslopCommit && pr.coldReadCommit) {
 const docRuleLine = `The doc rule, which decides which files count as doc or skill files: ${scan.docRule}`;
 
 /**
- * Keeps the doc ticks true after a later push. A doc file that a later commit
- * changed gets a deslop again, and the Deslop tick moves to that
- * commit; when no doc check ran yet, the file gets the whole doc check. A
- * rebase rewrote every commit, so both ticks move to their copies. Returns
- * `{ stop }` with the run's result, or `{ pushed }`.
+ * Keeps the doc ticks true after a later push. A doc file that no cold reader
+ * has read gets the whole doc check, and both ticks move to that check's
+ * commits. A doc file the run has read gets a deslop again, and the Deslop
+ * tick moves to that commit. A rebase rewrote every commit, so both ticks
+ * move to their copies. Returns `{ stop }` with the run's result, or
+ * `{ pushed }`.
  */
 async function followDocChanges(docFilesChanged, rebased, tag) {
   const paths = docFilesChanged || [];
@@ -1002,19 +1009,32 @@ async function followDocChanges(docFilesChanged, rebased, tag) {
     (path) => known.get(path) || { path, kind: path.includes('/skills/') ? 'skill' : 'doc', sections: ['the whole file'] },
   );
   let moved = false;
-  // A record from a deletion-only branch read no text, so it counts as none.
-  if (changed.length > 0 && (!docCheck || docCheck.files.length === 0)) {
-    log(`${tag}: ${changed.length} doc file(s) changed after the scout, running the doc check on them`);
-    const result = await runDocCheck({ ...scan, docFiles: changed }, `${tag}-`, true);
+  // A record from a deletion-only branch read no text, so it lists no file.
+  const read = new Set(docCheck ? docCheck.files : []);
+  const unread = changed.filter((f) => !read.has(f.path));
+  const reread = changed.filter((f) => read.has(f.path));
+  // Each later deslop diffs from the last deslop before this push.
+  const since = ticks ? ticks.deslop : null;
+  if (unread.length > 0) {
+    log(`${tag}: ${unread.length} doc file(s) changed that no cold reader has read, running the doc check on them`);
+    const result = await runDocCheck({ ...scan, docFiles: unread }, `${tag}-`, true);
     if (result.stop) return { stop: { ...result.stop, pr: pr.url, ...extras() } };
-    docCheck = result.docCheck;
+    const earlier = docCheck || { files: [], stillDiffer: [], openItems: [] };
+    docCheck = {
+      files: [...earlier.files, ...result.docCheck.files],
+      // The Cold read tick names the newest commit a cold reader read: the
+      // one commit that holds every file the run has read.
+      ticks: result.docCheck.ticks,
+      stillDiffer: [...earlier.stillDiffer, ...result.docCheck.stillDiffer],
+      openItems: [...earlier.openItems, ...result.docCheck.openItems],
+    };
     ticks = docCheck.ticks;
     moved = true;
-  } else if (changed.length > 0) {
-    log(`${tag}: ${changed.length} doc file(s) changed after the doc check, deslopping them again`);
-    // Each agent diffs from the same commit and pushes before the next starts.
-    const since = ticks.deslop;
-    const groups = groupDocFiles(changed);
+  }
+  if (reread.length > 0) {
+    log(`${tag}: ${reread.length} doc file(s) changed after their cold read, deslopping them again`);
+    // Each agent pushes before the next starts.
+    const groups = groupDocFiles(reread);
     for (let i = 0; i < groups.length; i++) {
       const label = groups.length === 1 ? `deslop-${tag}` : `deslop-${tag}-group-${i + 1}`;
       const commit = await deslopLaterChanges(scan, groups[i], since, label);

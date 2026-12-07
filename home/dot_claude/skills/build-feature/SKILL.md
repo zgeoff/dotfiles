@@ -53,7 +53,7 @@ Pass `review: 'codex'` when the change needs a local review under the "Building 
 
 The run's agents read each repo's own AGENTS.md and CLAUDE.md for its setup, such as the dependency install and the test services. When they can't find a step the repo needs, add it to that repo's AGENTS.md.
 
-When the branch changes a doc or a skill file, as the repo's docs checks count them, fresh agents cold-read and deslop them before the PR opens. The run reads a change of more than 20 doc files in groups of 20 or fewer. The run ticks the Deslop and Cold read lines in the PR body when the repo's PR template has them. When a later commit changes a doc, one agent deslops what changed, and the Deslop line moves to its commit.
+When the branch changes a doc or a skill file, as the repo's docs checks count them, fresh agents cold-read and deslop them before the PR opens, in groups of 20 or fewer. The run ticks the Deslop and Cold read lines in the PR body when the repo's PR template has them. When a later commit changes a doc, fresh agents deslop what changed, and the Deslop line moves to their last commit. A doc that a later commit adds gets a cold read too, which moves the Cold read line.
 
 When the repo has a verify skill, the agent that builds the change verifies it before its last commit, as that skill says. The run publishes the verify report once the PR is open, before it watches CI. The agent that publishes checks again only the verdicts the skill marks stale, such as after a rebase. Each fixer checks again what its fix touches. The CI fixer publishes the report again, and so does the run after a doc commit that follows a CI fix. The reviewer raises no finding about the published report, which is not in the diff.
 

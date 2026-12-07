@@ -591,7 +591,7 @@ describe('build-feature doc check', () => {
       ci: [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'docs failed' }] }, { conclusion: 'green', failures: [] }],
     });
     const prompt = run.prompt('fix-ci-1');
-    expect(prompt).toContain('After your push, this run deslops each doc or skill file your commits changed');
+    expect(prompt).toContain('After your push, fresh agents of this run deslop each doc or skill file your commits changed, and cold-read each one that no cold reader of this run has read.');
     expect(prompt).toContain('So run no cold read and no deslop yourself, even where the repo\'s rules ask for one, and never return status=blocked for want of one.');
   });
 
@@ -888,11 +888,11 @@ describe('build-feature verify', () => {
   test('45 docs changed by a CI fix get three deslop agents, one at a time, and the Deslop tick takes the last commit', async () => {
     let fixing = 0;
     let mostFixing = 0;
-    const paths = pages(45, 'guides').map((f) => f.path);
+    const docFiles = pages(45, 'guides');
     const run = await stageRun({
-      scan: docScan,
+      scan: { ...docScan, docFiles },
       ci: [red('docs'), green],
-      fix: () => ({ status: 'done', summary: 'Fixed.', docFilesChanged: paths }),
+      fix: () => ({ status: 'done', summary: 'Fixed.', docFilesChanged: docFiles.map((f) => f.path) }),
       laterDeslop: async (label) => {
         fixing += 1;
         mostFixing = Math.max(mostFixing, fixing);
@@ -904,9 +904,12 @@ describe('build-feature verify', () => {
     const later = run.labels.filter((l) => l.startsWith('deslop-ci'));
     expect(later).toEqual(['deslop-ci-1-group-1', 'deslop-ci-1-group-2', 'deslop-ci-1-group-3']);
     expect(mostFixing).toBe(1);
-    // Every group diffs from the commit the doc check's deslop made.
-    for (const label of later) expect(run.prompt(label)).toContain('each section changed since commit sha-deslop ');
-    expect(run.result).toMatchObject({ status: 'ready', docCheck: { ticks: { deslop: 'sha-deslop-ci-1-group-3', coldRead: 'read-deslop' } } });
+    // Every group diffs from the commit the doc check's last deslop made.
+    for (const label of later) expect(run.prompt(label)).toContain('each section changed since commit sha-group-3-deslop ');
+    expect(run.result).toMatchObject({
+      status: 'ready',
+      docCheck: { ticks: { deslop: 'sha-deslop-ci-1-group-3', coldRead: 'read-group-1-deslop' } },
+    });
   });
 
   test('45 docs that a CI fix adds first get the whole doc check in three groups', async () => {
@@ -1098,4 +1101,133 @@ test('it requires the scout to report the deslop and cold-read skill folders', a
   expect(run.calls.find((c) => c.label === 'scan-repo').opts.schema.required).toEqual(
     expect.arrayContaining(['deslopSkillDir', 'coldReadSkillDir']),
   );
+});
+
+// An invented doc that only a CI fix adds.
+const limitsDoc = { path: '/repo/.worktrees/quota-check/docs/limits.md', kind: 'doc', sections: ['the whole file'] };
+
+test('it gives a doc that a CI fix adds its cold read, when the branch already had a doc check', async () => {
+  const run = await stageRun({
+    scan: docScan,
+    ci: [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'a page is missing' }] }, { conclusion: 'green', failures: [] }],
+    fix: () => ({ status: 'done', summary: 'Added the page.', docFilesChanged: [limitsDoc.path] }),
+  });
+
+  expect({
+    agents: run.labels.filter((l) => /^(ci-1-|deslop-ci-)/.test(l)),
+    read: listedFiles(run.prompt('ci-1-deslop')),
+    status: run.result.status,
+    docCheck: run.result.docCheck,
+  }).toStrictEqual({
+    agents: ['ci-1-cold-read', 'ci-1-cold-answers', 'ci-1-deslop'],
+    read: [{ path: limitsDoc.path }],
+    status: 'ready',
+    docCheck: {
+      files: [quotaDoc.path, limitsDoc.path],
+      ticks: { deslop: 'sha-ci-1-deslop', coldRead: 'read-ci-1-deslop' },
+      stillDiffer: [],
+      openItems: [],
+    },
+  });
+});
+
+test('it keeps the differences and open items of the first doc check when a CI fix adds a doc', async () => {
+  const run = await stageRun({
+    scan: docScan,
+    pass: (label, prompt) => ({
+      files: listedFiles(prompt).map((f) => ({ path: f.path, clean: false, differences: [`differed in ${label}`] })),
+      openItems: [`Ask about ${label}.`],
+      readHead: `read-${label}`,
+      head: `sha-${label}`,
+      committed: true,
+    }),
+    ci: [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'a page is missing' }] }, { conclusion: 'green', failures: [] }],
+    fix: () => ({ status: 'done', summary: 'Added the page.', docFilesChanged: [limitsDoc.path] }),
+  });
+
+  expect(run.result.docCheck).toStrictEqual({
+    files: [quotaDoc.path, limitsDoc.path],
+    ticks: { deslop: 'sha-ci-1-deslop', coldRead: 'read-ci-1-deslop' },
+    stillDiffer: ['docs/quota.md: differed in deslop', 'docs/limits.md: differed in ci-1-deslop'],
+    openItems: ['Ask about deslop.', 'Ask about ci-1-deslop.'],
+  });
+});
+
+test('it cold-reads the doc a CI fix adds and deslops the doc the fix changes', async () => {
+  const run = await stageRun({
+    scan: docScan,
+    ci: [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'a link is broken' }] }, { conclusion: 'green', failures: [] }],
+    fix: () => ({ status: 'done', summary: 'Fixed the link.', docFilesChanged: [quotaDoc.path, limitsDoc.path] }),
+  });
+
+  expect({
+    agents: run.labels.filter((l) => /^(ci-1-|deslop-ci-)/.test(l)),
+    read: listedFiles(run.prompt('ci-1-deslop')),
+    deslopped: listedFiles(run.prompt('deslop-ci-1')),
+    deslopsSinceFirstDeslop: run.prompt('deslop-ci-1').includes('each section changed since commit sha-deslop '),
+    ticks: run.result.docCheck.ticks,
+  }).toStrictEqual({
+    agents: ['ci-1-cold-read', 'ci-1-cold-answers', 'ci-1-deslop', 'deslop-ci-1'],
+    read: [{ path: limitsDoc.path }],
+    deslopped: [{ path: quotaDoc.path }],
+    deslopsSinceFirstDeslop: true,
+    ticks: { deslop: 'sha-deslop-ci-1', coldRead: 'read-ci-1-deslop' },
+  });
+});
+
+test('it only deslops, in a second CI fix, the doc that the first CI fix added', async () => {
+  const run = await stageRun({
+    scan: docScan,
+    ci: [
+      { conclusion: 'red', failures: [{ check: 'docs', summary: 'a page is missing' }] },
+      { conclusion: 'red', failures: [{ check: 'docs', summary: 'a link is broken' }] },
+      { conclusion: 'green', failures: [] },
+    ],
+    fix: () => ({ status: 'done', summary: 'Fixed the docs.', docFilesChanged: [limitsDoc.path] }),
+  });
+
+  expect({
+    agents: run.labels.filter((l) => /^(ci-\d-|deslop-ci-)/.test(l)),
+    ticks: run.result.docCheck.ticks,
+  }).toStrictEqual({
+    agents: ['ci-1-cold-read', 'ci-1-cold-answers', 'ci-1-deslop', 'deslop-ci-2'],
+    ticks: { deslop: 'sha-deslop-ci-2', coldRead: 'read-ci-1-deslop' },
+  });
+});
+
+// Each row gives the number of doc files in each folder, in the scout's order.
+test.each([
+  { folders: [10, 11, 10, 14], sizes: [14, 11, 20] },
+  { folders: [15, 15, 15], sizes: [15, 15, 15] },
+  { folders: [11, 11, 11, 12], sizes: [20, 14, 11] },
+  { folders: [9, 8, 7, 6, 5, 5], sizes: [20, 20] },
+  { folders: [45, 5], sizes: [20, 20, 10] },
+  { folders: [1, 21], sizes: [20, 2] },
+  { folders: [7, 7, 7], sizes: [14, 7] },
+])('it reads folders of $folders doc files in groups of $sizes', async ({ folders, sizes }) => {
+  const docFiles = folders.flatMap((count, folder) =>
+    Array.from({ length: count }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/folder-${folder}/page-${i}.md` })),
+  );
+
+  const run = await stageRun({ scan: { ...docScan, docFiles } });
+
+  const groups = run.calls.filter((c) => c.label.endsWith('-deslop')).map((c) => listedFiles(c.prompt).map((f) => f.path));
+  expect({ sizes: groups.map((group) => group.length), files: groups.flat().sort() }).toStrictEqual({
+    sizes,
+    files: docFiles.map((f) => f.path).sort(),
+  });
+});
+
+test('it keeps each folder whole when the folders fit the fewest groups', async () => {
+  const docFiles = [10, 11, 10, 14].flatMap((count, folder) =>
+    Array.from({ length: count }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/folder-${folder}/page-${i}.md` })),
+  );
+
+  const run = await stageRun({ scan: { ...docScan, docFiles } });
+
+  const folderOf = (path) => path.split('/').at(-2);
+  const groups = run.calls
+    .filter((c) => c.label.endsWith('-deslop'))
+    .map((c) => [...new Set(listedFiles(c.prompt).map((f) => folderOf(f.path)))]);
+  expect(groups).toStrictEqual([['folder-3'], ['folder-1'], ['folder-0', 'folder-2']]);
 });
