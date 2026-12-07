@@ -4,3 +4,8 @@ worktree-path = ".worktrees/{{ branch | sanitize }}"
 # Install a Bun project's dependencies before the new worktree is used.
 [pre-start]
 deps = "test -f bun.lock && bun install || true"
+
+# wt never fetches, so after a squash merge on GitHub it can't see that the branch landed.
+# Fetch first, so `wt remove` deletes the merged branch too. `|| true` keeps it working offline.
+[pre-remove]
+fetch = "git fetch --quiet origin || true"
