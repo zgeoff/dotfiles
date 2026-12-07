@@ -291,7 +291,7 @@ const DOC_PASS_SCHEMA = {
       items: { type: 'string' },
       description: 'Each question for the user, rule you added, check you skipped, failure in another file, or fix that belongs in a file outside the list',
     },
-    readHead: { type: 'string', description: 'Short hash of HEAD before your commit: the commit the cold reader read' },
+    readHead: { type: 'string', description: 'Short hash of HEAD before your commit: the commit you started from' },
     head: { type: 'string', description: 'Short hash of HEAD after your commit, or of HEAD when nothing changed' },
     committed: { type: 'boolean' },
     blockedReason: { type: 'string', description: 'Only when a hook failed and you could not fix its cause' },
@@ -627,7 +627,7 @@ function listDocFiles(files) {
 /**
  * The cold-read skill's own prompt and nothing else, so the reader stays
  * blind: no plan, no notes, no word on what changed. One reader takes every
- * file, each with its own kind.
+ * file of a group, each with its own kind.
  */
 function coldReaderPrompt(scan, files) {
   const fileLines = files.flatMap((f) => [`The file: ${f.path}`, `It is a: ${f.kind}`]);
