@@ -18,7 +18,7 @@ export const meta = {
     {
       title: 'Doc check',
       detail:
-        'Skipped when the branch changes no doc or skill file; otherwise haiku scouts the branch, one fresh sonnet agent cold-reads every changed doc once while another writes the intended answers from the plan and the diff, and a third compares them, fixes what the read found, deslops, runs the docs checks and commits',
+        'Skipped when the branch changes no doc or skill file; otherwise haiku scouts the branch, one fresh sonnet agent cold-reads every changed doc once while another writes the intended answers from the plan and the diff, and a third compares them, fixes what the read found, deslops, runs the docs checks and commits; more than 20 changed docs are split into groups of 20 or fewer, and each group gets its own three agents',
       model: 'sonnet',
     },
     {
@@ -39,9 +39,9 @@ export const meta = {
 const MAX_FIX_ROUNDS = 2;
 // A Codex review takes 3 to 9 minutes; past this, fall back to Opus.
 const CODEX_TIMEOUT_SECONDS = 900;
-// One cold reader and one fixer read every changed doc file; past this many
-// files their context grows too large, so the run stops before the doc check.
-const MAX_DOC_FILES = 20;
+// One cold reader and one fixer read every doc file of a group; past this many
+// files their context grows too large, so a larger change is split into groups.
+const DOC_GROUP_SIZE = 20;
 // The stages a resume can start its notes from, in the order the run reaches them.
 const STAGES = ['implement', 'review', 'doc-check', 'open-pr', 'watch-ci'];
 
@@ -291,7 +291,7 @@ const DOC_PASS_SCHEMA = {
       items: { type: 'string' },
       description: 'Each question for the user, rule you added, check you skipped, failure in another file, or fix that belongs in a file outside the list',
     },
-    readHead: { type: 'string', description: 'Short hash of HEAD before your commit: the commit the cold reader read' },
+    readHead: { type: 'string', description: 'Short hash of HEAD before your commit: the commit you started from' },
     head: { type: 'string', description: 'Short hash of HEAD after your commit, or of HEAD when nothing changed' },
     committed: { type: 'boolean' },
     blockedReason: { type: 'string', description: 'Only when a hook failed and you could not fix its cause' },
@@ -320,7 +320,14 @@ const RETICK_SCHEMA = {
 const DOC_FILES_CHANGED = {
   type: 'array',
   items: { type: 'string' },
-  description: 'Each doc or skill file, by the doc rule in the prompt, that your commits changed, as an absolute path',
+  description:
+    'Each doc or skill file, by the doc rule in the prompt, that your commits changed and that still exists after them, as an absolute path. Never a file you deleted',
+};
+
+const DOC_FILES_DELETED = {
+  type: 'array',
+  items: { type: 'string' },
+  description: 'Each doc or skill file, by the same rule, that your commits deleted, as an absolute path',
 };
 
 const PUBLISH_SCHEMA = {
@@ -340,6 +347,7 @@ const CI_FIX_SCHEMA = {
   properties: {
     ...FIX_SCHEMA.properties,
     docFilesChanged: DOC_FILES_CHANGED,
+    docFilesDeleted: DOC_FILES_DELETED,
     verifyPublish: {
       ...PUBLISH_SCHEMA,
       description: 'Only when the repo has a verify skill: how your last publish of the verify report went',
@@ -388,6 +396,15 @@ const REPORT_SCOPE = `The published verify report is not in the diff, so a revie
 
 /** How to tell a repo has a verify skill, for an agent that runs before the scout. */
 const HAS_VERIFY_SKILL = `AGENTS.md or CLAUDE.md names it, or \`.agents/skills/verify/\` or \`.claude/skills/verify/\` exists`;
+
+/**
+ * Tells an agent that writes docs before the doc check to leave the cold read
+ * and the deslop to it, even when the repo's rules ask for both.
+ */
+const DOC_CHECK_LATER = `A later stage of this run gives every changed doc and skill file one cold read by fresh agents, fixes what the read finds and deslops. So run no cold read and no deslop yourself, even where the repo's rules ask for one, and never return status=blocked for want of one.`;
+
+/** The same for the CI fixer, whose doc changes get what `followDocChanges` gives them. */
+const DOC_CHECK_AFTER_FIX = `After your push, fresh agents of this run deslop each doc or skill file your commits changed, and cold-read each one that no cold reader of this run has read. So run no cold read and no deslop yourself, even where the repo's rules ask for one, and never return status=blocked for want of one.`;
 
 /** Keeps the verdicts current after a fixer changes code. */
 const RECHECK = `check again what the fix touches as that skill says, before the fix's commit`;
@@ -447,6 +464,8 @@ ${FIX_RULES}
 The plan the branch implements, for context, is in ${planFile}.
 
 ${RECHECK_RULE} Do not publish the verify report: a later stage does that.
+
+${DOC_CHECK_LATER}
 
 Commit the fixes (hooks must pass). Do not push.${notes()}`;
 }
@@ -567,6 +586,50 @@ function shortName(path) {
 // The repo's scripted docs checks, as step 1 of the cold-read skill's "Run it" names them.
 const DOCS_CHECKS = `the checks a \`check:docs\` script lists when the repo has one, else \`bun x @zgeoff/chex prose length links readmes skill\``;
 
+/**
+ * The one exception to "edit no file outside the list": a doc that the repo
+ * mirrors or hashes elsewhere fails the repo's own checks once only it changes.
+ */
+const MIRROR_RULE = `When the repo's docs or lint say that a file you edited is mirrored or hashed elsewhere (a template and its copies, a recorded hash), bring the copies and the hash up to date in the same commit, as the repo's own docs say.`;
+
+function folderOf(path) {
+  return path.slice(0, path.lastIndexOf('/'));
+}
+
+/**
+ * Splits the doc files into groups of DOC_GROUP_SIZE or fewer, and keeps the
+ * files of one folder together. Takes the folders largest first, and places
+ * each one whole in the first group with room for all of it, or in a new
+ * group when none has room. So a folder of DOC_GROUP_SIZE or fewer files is
+ * never split, and the groups can be more than the files need. A larger
+ * folder is cut into chunks of DOC_GROUP_SIZE, and its last, smaller chunk is
+ * placed like a folder. Each group lists its files in the scout's order.
+ */
+function groupDocFiles(files) {
+  const order = new Map(files.map((file, i) => [file, i]));
+  const folders = new Map();
+  for (const file of files) {
+    const folder = folderOf(file.path);
+    if (!folders.has(folder)) folders.set(folder, []);
+    folders.get(folder).push(file);
+  }
+  // A stable sort, so folders of one size keep the scout's order.
+  const largestFirst = [...folders.values()].sort((a, b) => b.length - a.length);
+  const groups = [];
+  for (const folder of largestFirst) {
+    for (let next = 0; next < folder.length; next += DOC_GROUP_SIZE) {
+      const chunk = folder.slice(next, next + DOC_GROUP_SIZE);
+      let group = groups.find((placed) => placed.length + chunk.length <= DOC_GROUP_SIZE);
+      if (!group) {
+        group = [];
+        groups.push(group);
+      }
+      group.push(...chunk);
+    }
+  }
+  return groups.map((group) => group.sort((a, b) => order.get(a) - order.get(b)));
+}
+
 function listDocFiles(files) {
   return files.map((f) => `- ${f.path} (a ${f.kind}): ${f.sections.join('; ')}`).join('\n');
 }
@@ -574,7 +637,7 @@ function listDocFiles(files) {
 /**
  * The cold-read skill's own prompt and nothing else, so the reader stays
  * blind: no plan, no notes, no word on what changed. One reader takes every
- * file, each with its own kind.
+ * file of a group, each with its own kind.
  */
 function coldReaderPrompt(scan, files) {
   const fileLines = files.flatMap((f) => [`The file: ${f.path}`, `It is a: ${f.kind}`]);
@@ -596,20 +659,14 @@ ${listDocFiles(files)}
 Write your answers in ${answersFile}, as steps 3 and 4 of "Run it" in ${scan.coldReadSkillDir}/SKILL.md say: answer each question in ${scan.coldReadSkillDir}/references/cold-reader.md#the-questions for each file's kind, with what the file is meant to tell a reader, from the plan and the diff. Write "doesn't apply" where that skill says to. Edit no other file, and commit nothing. Return written=true only when the file holds an answer to each question for each file.`;
 }
 
-/**
- * The doc check: one blind cold read of every changed doc file, while a second
- * agent writes the intended answers, then one agent that compares the two, fixes what the read
- * found, deslops the changed and redrafted sections, runs the scripted docs
- * checks and commits. `push` adds a push, for a doc that a later commit adds.
- * Returns `{ stop }` or `{ docCheck }`.
- */
-async function runDocCheck(scan, tag = '', push = false) {
-  const files = scan.docFiles;
-  const stop = (reason) => ({ stop: { status: 'failed', stage: 'doc-check', branch, worktree, reason } });
-  const allPaths = files.map((f) => f.path);
+const docCheckStop = (reason) => ({ stop: { status: 'failed', stage: 'doc-check', branch, worktree, reason } });
 
-  const wt = scan.worktreePath;
-  const answersFile = `${wt}/.build-feature/${tag}cold-answers.md`;
+/**
+ * One blind cold read of a group's doc files, while a second agent writes the
+ * intended answers. Returns `{ stop }`, or `{ report, answersFile }`.
+ */
+async function readDocGroup(scan, files, tag) {
+  const answersFile = `${scan.worktreePath}/.build-feature/${tag}cold-answers.md`;
   const readerPrompt = coldReaderPrompt(scan, files);
   const readerOpts = { model: 'sonnet', agentType: 'general-purpose', phase: 'Doc check' };
   // The intended answers are written while the reader reads, so no report exists yet to lean on.
@@ -621,43 +678,84 @@ async function runDocCheck(scan, tag = '', push = false) {
   let report = firstReport;
   if (report === null) report = await agent(readerPrompt, { ...readerOpts, label: `${tag}cold-read-retry` });
   // A read that never finished leaves no tick to stand on.
-  if (report === null) return stop('the cold read: no cold reader returned a report');
-  if (answered?.written !== true) return stop('the cold read: no agent wrote the intended answers');
+  if (report === null) return docCheckStop('the cold read: no cold reader returned a report');
+  if (answered?.written !== true) return docCheckStop('the cold read: no agent wrote the intended answers');
+  return { report, answersFile };
+}
 
+/**
+ * One agent compares a group's report with the intended answers, fixes what
+ * the read found, deslops the changed and redrafted sections, runs the
+ * scripted docs checks and commits. Returns `{ stop }` or `{ pass }`.
+ */
+async function fixDocGroup(scan, files, tag, read, push) {
+  const wt = scan.worktreePath;
   const pushStep = push ? ` Then push with \`git -C ${wt} push\`, without force.` : '';
   const pass = await agent(
     `You wrote these doc and skill files on the feature branch in the worktree at ${wt}, for the plan in ${planFile}. Each line names the sections the branch adds or changes:
 ${listDocFiles(files)}
 
-A cold reader with none of your context has read them, and its report is at the end of this prompt. Work through these steps in order, and edit no file outside the list.
+A cold reader with none of your context has read them, and its report is at the end of this prompt. Work through these steps in order, and edit no file outside the list, with one exception. ${MIRROR_RULE}
 
-1. Read the intended answers in ${answersFile}. Another agent wrote them from the plan and the diff before the report existed, so they are blind to it. Leave that file as it is. When it is missing, or holds no answer for a listed file, stop: return blockedReason naming the file, and edit nothing.
+1. Read the intended answers in ${read.answersFile}. Another agent wrote them from the plan and the diff before the report existed, so they are blind to it. Leave that file as it is. When it is missing, or holds no answer for a listed file, stop: return blockedReason naming the file, and edit nothing.
 2. Act on the report as "Act on it" in that SKILL.md says: compare each answer with yours, fix the file for each finding, and redraft each section a fix lands in. Close every question yourself where that skill says to. Write into openItems each question only the user can answer, and each fix that belongs in a file outside the list, with the text you would write.
 3. Deslop, as ${scan.deslopSkillDir}/SKILL.md says, the sections each line above names and each section you redrafted. Do it yourself, in one pass, and spawn no subagent: this pass is the fresh deslop of the implementer's text. Then reread your own edits, as the "Text you wrote" section of that skill says: revert any change that changes a fact, breaks a format, cuts a rule's reason, or renames a term a check or script depends on.
 4. From the worktree root, run the repo's scripted docs checks: ${DOCS_CHECKS}. Fix each failure in the listed files. When a check can't run, or fails in another file, write that into openItems.
-5. Write down \`git -C ${wt} rev-parse --short HEAD\` as readHead: the cold reader read that commit. Then commit your changes to the listed files, and to no other file, with the message \`docs: fix what the cold read found and deslop the changed docs\`. Make no commit when nothing changed.${pushStep}
+5. Write down \`git -C ${wt} rev-parse --short HEAD\` as readHead: the commit you started from. Then commit your changes to the listed files, with the copies and hashes that exception names, and to no other file, with the message \`docs: fix what the cold read found and deslop the changed docs\`. Make no commit when nothing changed.${pushStep}
 ${REPO_RULES}
 Return each file with clean=true only when every answer for it matched yours and the reader found no contradiction in it, and the short hash of HEAD after your commit.${notes()}
 
 The cold reader's report:
 
-${report}`,
+${read.report}`,
     { label: `${tag}deslop`, model: 'sonnet', agentType: 'general-purpose', schema: DOC_PASS_SCHEMA, phase: 'Doc check' },
   );
-  if (!pass) return stop('the deslop agent died or was skipped');
-  if (pass.blockedReason) return stop(pass.blockedReason);
+  if (!pass) return docCheckStop('the deslop agent died or was skipped');
+  if (pass.blockedReason) return docCheckStop(pass.blockedReason);
   // A file with no verdict was never compared, so it can't carry the ticks.
   const judged = new Set(pass.files.map((f) => f.path));
-  const missed = allPaths.filter((path) => !judged.has(path));
-  if (missed.length > 0) return stop(`the deslop agent returned no cold-read result for ${missed.map(shortName).join(', ')}`);
+  const missed = files.filter((f) => !judged.has(f.path));
+  if (missed.length > 0) return docCheckStop(`the deslop agent returned no cold-read result for ${missed.map((f) => shortName(f.path)).join(', ')}`);
+  return { pass };
+}
 
-  const stillDiffer = pass.files.flatMap((f) => (f.clean ? [] : f.differences.map((d) => `${shortName(f.path)}: ${d}`)));
+/**
+ * The doc check, for each group of `groupDocFiles`: one blind cold read of
+ * the group's files, while a second agent writes the intended answers, then
+ * one agent that compares the two, fixes, deslops, runs the docs checks and
+ * commits. Every group's reader and answer writer run at once, and all finish
+ * before the first fixing agent starts, so each reader reads the same commit.
+ * The fixing agents run one at a time, because they commit to one worktree.
+ * `push` adds a push, for a doc that a later commit adds.
+ * Returns `{ stop }` or `{ docCheck }`.
+ */
+async function runDocCheck(scan, tag = '', push = false) {
+  const groups = groupDocFiles(scan.docFiles);
+  // One group keeps the labels and the answers file of a run with no split.
+  const tags = groups.map((_, i) => (groups.length === 1 ? tag : `${tag}group-${i + 1}-`));
+  if (groups.length > 1) log(`Doc check: ${scan.docFiles.length} doc files, read in ${groups.length} groups`);
+
+  const reads = await Promise.all(groups.map((files, i) => readDocGroup(scan, files, tags[i])));
+  const unread = reads.find((read) => read.stop);
+  if (unread) return unread;
+
+  const passes = [];
+  for (let i = 0; i < groups.length; i++) {
+    const fixed = await fixDocGroup(scan, groups[i], tags[i], reads[i], push);
+    if (fixed.stop) return fixed;
+    passes.push(fixed.pass);
+  }
+
   return {
     docCheck: {
-      files: allPaths,
-      ticks: chooseTicks(pass.readHead, pass.head),
-      stillDiffer,
-      openItems: pass.openItems || [],
+      files: scan.docFiles.map((f) => f.path),
+      // Every reader read the commit the first fixing agent started from, and
+      // the last fixing agent's HEAD holds every group's deslop.
+      ticks: chooseTicks(passes[0].readHead, passes[passes.length - 1].head),
+      stillDiffer: passes.flatMap((pass) =>
+        pass.files.flatMap((f) => (f.clean ? [] : f.differences.map((d) => `${shortName(f.path)}: ${d}`))),
+      ),
+      openItems: passes.flatMap((pass) => pass.openItems || []),
     },
   };
 }
@@ -677,7 +775,7 @@ Deslop these sections: in each file, each section changed since commit ${sinceRe
 
 Do it yourself, and spawn no subagent. When you are done, reread your own edits, as the "Text you wrote" section of the skill says: revert any change that changes a fact, breaks a format, cuts a rule's reason, or renames a term a check or script depends on. Then run the prose check from the worktree root, \`cd ${wt} && bun x @zgeoff/chex prose ${rels}\`, and fix each failure in these files. When chex can't run, skip it.
 
-Then commit your changes to these files, and to no other file, with the message \`docs: deslop the later doc changes\`, and push with \`git -C ${wt} push\`, without force. Make no commit when nothing changed.
+${MIRROR_RULE} Then commit your changes to these files, with those copies and hashes, and to no other file, with the message \`docs: deslop the later doc changes\`, and push with \`git -C ${wt} push\`, without force. Make no commit when nothing changed.
 ${REPO_RULES}
 Return committed, and the short hash of HEAD afterwards.${notes()}`,
     { label, model: 'sonnet', agentType: 'general-purpose', schema: COMMIT_SCHEMA, phase: 'Doc check' },
@@ -725,7 +823,7 @@ The plan:
 
 ${plan}
 
-Implement the plan completely, including tests for new behaviour. Commit in logical increments. Pre-commit hooks often only fix lint and format on staged files, which proves nothing about types or behaviour. Before your final commit, run the repo's typecheck and the tests your change affects, as its docs describe, and get them green: later stages expect a branch that already passes.
+Implement the plan completely, including tests for new behaviour. ${DOC_CHECK_LATER} Commit in logical increments. Pre-commit hooks often only fix lint and format on staged files, which proves nothing about types or behaviour. Before your final commit, run the repo's typecheck and the tests your change affects, as its docs describe, and get them green: later stages expect a branch that already passes.
 ${repoChecks}
 When the repo has a verify skill (${HAS_VERIFY_SKILL}), load it, and before your final commit verify the change as that skill says: drive what the change touches in the running app, record the verdict, and update the feature file when the change adds or changes behaviour. Stop the app when you are done, as the skill says. Do not publish the report: that needs an open PR, and a later stage does it. Return in verified one or two sentences on what you verified, or why you could not. When the repo has no verify skill, skip this paragraph.
 
@@ -794,15 +892,6 @@ if (scan.docFiles.length === 0 && deletedDocs.length === 0) {
     branch,
     worktree,
     reason: 'the branch changes doc files, but the scout found no deslop or cold-read skill to check them with',
-    ...reviewSummary,
-  };
-} else if (scan.docFiles.length > MAX_DOC_FILES) {
-  return {
-    status: 'blocked',
-    stage: 'doc-check',
-    branch,
-    worktree,
-    reason: `the branch changes ${scan.docFiles.length} doc files, over the doc check's cap of ${MAX_DOC_FILES}; split the PR or run deslop and cold-read by hand`,
     ...reviewSummary,
   };
 } else {
@@ -907,39 +996,61 @@ if (tickLines && pr.deslopCommit && pr.coldReadCommit) {
 const docRuleLine = `The doc rule, which decides which files count as doc or skill files: ${scan.docRule}`;
 
 /**
- * Keeps the doc ticks true after a later push. A doc file that a later commit
- * changed gets a deslop again, and the Deslop tick moves to that
- * commit; when no doc check ran yet, the file gets the whole doc check. A
- * rebase rewrote every commit, so both ticks move to their copies. Returns
- * `{ stop }` with the run's result, or `{ pushed }`.
+ * Keeps the doc ticks true after a later push. A doc file that no cold reader
+ * has read gets the whole doc check, and both ticks move to that check's
+ * commits. A doc file the run has read gets a deslop again, and the Deslop
+ * tick moves to that commit. A rebase rewrote every commit, so both ticks
+ * move to their copies. A doc file the push deleted has no text left to read
+ * or deslop, so it gets neither and moves no tick. Returns `{ stop }` with
+ * the run's result, or `{ pushed }`.
  */
-async function followDocChanges(docFilesChanged, rebased, tag) {
-  const paths = docFilesChanged || [];
+async function followDocChanges(docFilesChanged, rebased, tag, docFilesDeleted) {
+  // An agent can list a file it deleted as changed, and a cold reader of a
+  // missing file returns no report.
+  const deleted = new Set(docFilesDeleted || []);
+  const paths = (docFilesChanged || []).filter((path) => !deleted.has(path));
   const halt = (status, reason) => ({ stop: { status, stage: 'doc-check', branch, worktree, pr: pr.url, reason, ...extras() } });
   if (paths.length > 0 && !docSkillsFound)
     return halt('blocked', 'a later commit changes doc files, but the scout found no deslop or cold-read skill');
-  if (paths.length > MAX_DOC_FILES)
-    return halt('blocked', `a later commit changes ${paths.length} doc files, over the doc check's cap of ${MAX_DOC_FILES}`);
   const known = new Map(scan.docFiles.map((f) => [f.path, f]));
   const changed = paths.map(
     (path) => known.get(path) || { path, kind: path.includes('/skills/') ? 'skill' : 'doc', sections: ['the whole file'] },
   );
   let moved = false;
-  // A record from a deletion-only branch read no text, so it counts as none.
-  if (changed.length > 0 && (!docCheck || docCheck.files.length === 0)) {
-    log(`${tag}: ${changed.length} doc file(s) changed after the scout, running the doc check on them`);
-    const result = await runDocCheck({ ...scan, docFiles: changed }, `${tag}-`, true);
+  // A record from a deletion-only branch read no text, so it lists no file.
+  const read = new Set(docCheck ? docCheck.files : []);
+  const unread = changed.filter((f) => !read.has(f.path));
+  const reread = changed.filter((f) => read.has(f.path));
+  // Each later deslop diffs from the last deslop before this push.
+  const since = ticks ? ticks.deslop : null;
+  if (unread.length > 0) {
+    log(`${tag}: ${unread.length} doc file(s) changed that no cold reader has read, running the doc check on them`);
+    const result = await runDocCheck({ ...scan, docFiles: unread }, `${tag}-`, true);
     if (result.stop) return { stop: { ...result.stop, pr: pr.url, ...extras() } };
-    docCheck = result.docCheck;
+    const earlier = docCheck || { files: [], stillDiffer: [], openItems: [] };
+    docCheck = {
+      files: [...earlier.files, ...result.docCheck.files],
+      // The Cold read tick names the newest commit a cold reader read: the
+      // one commit that holds every file the run has read.
+      ticks: result.docCheck.ticks,
+      stillDiffer: [...earlier.stillDiffer, ...result.docCheck.stillDiffer],
+      openItems: [...earlier.openItems, ...result.docCheck.openItems],
+    };
     ticks = docCheck.ticks;
     moved = true;
-  } else if (changed.length > 0) {
-    log(`${tag}: ${changed.length} doc file(s) changed after the doc check, deslopping them again`);
-    const commit = await deslopLaterChanges(scan, changed, ticks.deslop, `deslop-${tag}`);
-    if (!commit) return halt('failed', 'the deslop agent died or was skipped');
-    if (commit.blockedReason) return halt('blocked', commit.blockedReason);
-    ticks = moveDeslopTick(ticks, commit.head);
-    moved = true;
+  }
+  if (reread.length > 0) {
+    log(`${tag}: ${reread.length} doc file(s) changed after their cold read, deslopping them again`);
+    // Each agent pushes before the next starts.
+    const groups = groupDocFiles(reread);
+    for (let i = 0; i < groups.length; i++) {
+      const label = groups.length === 1 ? `deslop-${tag}` : `deslop-${tag}-group-${i + 1}`;
+      const commit = await deslopLaterChanges(scan, groups[i], since, label);
+      if (!commit) return halt('failed', 'the deslop agent died or was skipped');
+      if (commit.blockedReason) return halt('blocked', commit.blockedReason);
+      ticks = moveDeslopTick(ticks, commit.head);
+      moved = true;
+    }
   }
   if (tickLinesOn() && (moved || rebased || ticksUnconfirmed)) {
     const updated = await retick(pr.number, prRepo, ticks, rebased || ticksUnconfirmed, `retick-${tag}`);
@@ -1072,8 +1183,10 @@ If a failure's check is "merge-conflict", the branch has fallen behind ${base}: 
 
 For every other failure, commit the fixes (hooks must pass) and push to the existing branch without force.${verifyRules}
 
+${DOC_CHECK_AFTER_FIX}
+
 ${docRuleLine}
-Return docFilesChanged for your commits.${notes()}`,
+Return docFilesChanged for your commits: list only the files that still exist after them, and never one you deleted. Return each doc or skill file your commits deleted in docFilesDeleted.${notes()}`,
     {
       label: `fix-ci-${round + 1}`,
       model: builderModel,
@@ -1101,7 +1214,7 @@ Return docFilesChanged for your commits.${notes()}`,
     recordPublish(fix.verifyPublish || { ok: false, reason: 'the CI fixer did not say whether it published the report' }, 'the CI fixer');
   }
   const rebased = ci.failures.some((f) => f.check === 'merge-conflict');
-  const followed = await followDocChanges(fix.docFilesChanged, rebased, `ci-${round + 1}`);
+  const followed = await followDocChanges(fix.docFilesChanged, rebased, `ci-${round + 1}`, fix.docFilesDeleted);
   if (followed.stop) return { stop: { ...followed.stop, rebaseConflicts } };
   // A doc commit after the fixer's publish leaves the report a commit behind.
   if (followed.pushed && scan.verifySkill) await publishReport(`publish-verify-ci-${round + 1}`, 'Watch CI');
