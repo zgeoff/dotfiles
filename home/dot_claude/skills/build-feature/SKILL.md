@@ -41,7 +41,7 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 | `review` | `'none'`, `'codex'` or `'opus'` | `'none'` | Who reviews the diff before the PR opens. See the next table. |
 | `builderModel` | `'haiku'`, `'sonnet'`, `'opus'` or `'fable'` | `'sonnet'` | The model that writes the code: the implement agent, the review fixer and the CI fixer. Every other agent keeps its own model. Pass another model only when the user names it. |
 | `resumeNotes` | string | none | Lines for a [resumed run](#resume-a-run), such as the fix you made. |
-| `resumeFrom` | `'implement'`, `'review'`, `'doc-check'`, `'open-pr'`, `'watch-ci'` or `'verify'` | none | The first stage whose prompts get `resumeNotes`. Required with `resumeNotes`. |
+| `resumeFrom` | `'implement'`, `'review'`, `'doc-check'`, `'open-pr'` or `'watch-ci'` | none | The first stage whose prompts get `resumeNotes`. Required with `resumeNotes`. |
 
 | `review` | What the run does |
 | --- | --- |
@@ -51,25 +51,24 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 
 Pass `review: 'codex'` when the change needs a local review under the "Building and reviewing" rules in CLAUDE.md. Pass `'opus'` only when the user names that model.
 
-Expect the review to skip the plan's verify items (journeys, verdicts, the published report): the verify stage runs them after the PR opens, so the reviewer raises no finding on them and the fixer runs no journeys.
+The reviewer raises no finding about the published verify report, which is not in the diff.
 
 The run's agents read each repo's own AGENTS.md and CLAUDE.md for its setup, such as the dependency install and the test services. When they can't find a step the repo needs, add it to that repo's AGENTS.md.
 
-The run also does the checks that need a fresh agent, which its own agents can't start:
+When the branch changes a doc or a skill file, as the repo's docs checks count them, fresh agents cold-read and deslop them before the PR opens. The run ticks the Deslop and Cold read lines in the PR body when the repo's PR template has them. When a later commit changes a doc, one agent deslops what changed, and the Deslop line moves to its commit.
 
-- When the branch changes a doc or a skill file, as the repo's docs checks count them, one fresh agent cold-reads all of them before the PR opens. Meanwhile a second agent writes the intended answers from the plan and the diff, and never sees the report. A third compares the two, fixes what the read found, deslops, runs the docs checks and commits. The run ticks the Deslop and Cold read lines in the PR body when the repo's PR template has them. When a later commit changes a doc, one agent deslops what changed, and the Deslop line moves to its commit.
-- When the repo has a verify skill, the run gets CI green first, and counts the verify gate check as passed while the PR has no verify report. The first agent runs the report command, takes the changed features that have no current verdict, and runs the first 12 itself. When none are left, it publishes the report and runs `bun verify down`, so a small list costs one agent. Otherwise it hands back its verdicts and the features it hasn't run, and the run sends a fresh agent to each next batch of up to 12, one batch at a time, because the repo's verify target is shared in the worktree. Each agent runs every feature in its batch. It skips one only after a failure, and reports that failure with the command and `error.code`. The agent with the last batch publishes the report and runs `bun verify down`. The run then watches CI again for the gate check. CI fixes before verify don't add a verify run. After a fix that lands after verify, an agent gets the earlier verdicts, runs the report command against the verified commit, and checks only the features it marks changed.
+When the repo has a verify skill, the agent that builds the change verifies it before its last commit, as that skill says. The run publishes the verify report once the PR is open, before it watches CI. After a fix changes code, each fixer checks again what the fix touches, and the CI fixer publishes the report again.
 
 ## Act on the result
 
-The run fixes blocking review findings for up to 2 rounds. It then fixes red CI for up to 2 rounds of its own. Read the run's `status`, then act on it:
+The run fixes blocking review findings for up to 2 rounds, then red CI for up to 2 rounds. Read the run's `status`, then act on it:
 
 | `status` | What you do |
 | --- | --- |
 | `ready` | Hand the user the PR link. The PR is open and CI is green. |
 | `review-blocked` | The run opened no PR, and left a `prNumber` PR unchanged. Fix each finding in `outstandingFindings` in the worktree. Then open the PR, or push to the `prNumber` PR and mark it ready, and watch CI until it is green. Never move a finding to a follow-up because the run hit its round limit. |
 | `ci-failed` | Fix each check in `failures` in this PR, in the worktree, push, and watch CI until it is green. |
-| `blocked` | Read `reason`, or the run's transcript in `/workflows` when it has none. Fix the cause, then [resume the run](#resume-a-run). When `stage` is `verify`, verify each feature in `verify.unverified` yourself, publish the report, then watch CI. When `stage` is `doc-check` and `reason` names the cap of 20 doc files, run the deslop and cold-read skills on them yourself. |
+| `blocked` | Read `reason`, or the run's transcript in `/workflows` when it has none. Fix the cause, then [resume the run](#resume-a-run). When `stage` is `doc-check` and `reason` names the cap of 20 doc files, run the deslop and cold-read skills on them yourself. |
 | `failed` | Read `stage` for the stage whose agent died. [Resume the run](#resume-a-run). When the same stage dies again, tell the user. |
 
 Then act on each of these fields that the result holds:
@@ -77,6 +76,7 @@ Then act on each of these fields that the result holds:
 - `reviewedBy` lists `codex`, `opus` or both, and is empty when `review` was `'none'`. When it lists only `opus` after you passed `'codex'`, tell the user that Codex was unavailable for the whole run.
 - `minorFindings` holds the review findings that didn't block the PR. Answer each one on the PR: fix it, or reply with why not.
 - `docCheck` is null when the run checked no doc. Otherwise `stillDiffer` lists each cold-read answer that still differed after the one read. Fix each one, and tell the user. Bring each item in `openItems` to the user.
+- `verifyPublish` is null when the repo has no verify skill. When `ok` is false, publish the verify report yourself, as the repo's verify skill says, then watch CI.
 
 The branch and the worktree stay in place after every result. Remove them once the PR merges.
 
