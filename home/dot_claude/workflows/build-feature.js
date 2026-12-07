@@ -30,7 +30,7 @@ export const meta = {
     {
       title: 'Watch CI',
       detail:
-        'haiku watches checks and reticks the PR body; the builder model fixes red CI (max 2 rounds for the whole run), checks again what each fix touches and publishes the verify report again, as the verify skill says',
+        'haiku watches checks and reticks the PR body; the builder model fixes red CI (max 2 rounds for the whole run), checks again what each fix touches and publishes the verify report again, as the verify skill says; a doc commit after a fix gets one more publish',
       model: 'haiku',
     },
   ],
@@ -80,7 +80,8 @@ const planFile = `${worktree}/.build-feature/plan.md`;
 
 /**
  * The resume notes join the prompts from the first agent of the `resumeFrom`
- * stage on, or of the first later stage when the run skips that one. The latch only ever turns on. Every prompt before it stays byte-identical to the first
+ * stage on, or of the first later stage when the run skips that one. The latch
+ * only ever turns on. Every prompt before it stays byte-identical to the first
  * run's, and the Workflow tool replays those agents.
  */
 let notesOn = false;
@@ -322,17 +323,27 @@ const DOC_FILES_CHANGED = {
   description: 'Each doc or skill file, by the doc rule in the prompt, that your commits changed, as an absolute path',
 };
 
-const CI_FIX_SCHEMA = {
-  ...FIX_SCHEMA,
-  properties: { ...FIX_SCHEMA.properties, docFilesChanged: DOC_FILES_CHANGED },
-};
-
 const PUBLISH_SCHEMA = {
   type: 'object',
   required: ['ok'],
   properties: {
-    ok: { type: 'boolean', description: 'True only when the verify report is published for the PR as the verify skill says' },
+    ok: {
+      type: 'boolean',
+      description: 'True once the verify report is published for the PR as the verify skill says, an empty report included',
+    },
     reason: { type: 'string', description: 'Only when ok=false: what stopped the publish, and what the caller needs to publish by hand' },
+  },
+};
+
+const CI_FIX_SCHEMA = {
+  ...FIX_SCHEMA,
+  properties: {
+    ...FIX_SCHEMA.properties,
+    docFilesChanged: DOC_FILES_CHANGED,
+    verifyPublish: {
+      ...PUBLISH_SCHEMA,
+      description: 'Only when the repo has a verify skill: how your last publish of the verify report went',
+    },
   },
 };
 
@@ -379,7 +390,8 @@ const REPORT_SCOPE = `The published verify report is not in the diff, so a revie
 const HAS_VERIFY_SKILL = `AGENTS.md or CLAUDE.md names it, or \`.agents/skills/verify/\` or \`.claude/skills/verify/\` exists`;
 
 /** Keeps the verdicts current after a fixer changes code. */
-const RECHECK_RULE = `After a fix changes code, and when the repo has a verify skill (${HAS_VERIFY_SKILL}), load it, and check again what the fix touches as that skill says, before the fix's commit.`;
+const RECHECK = `check again what the fix touches as that skill says, before the fix's commit`;
+const RECHECK_RULE = `After a fix changes code, and when the repo has a verify skill (${HAS_VERIFY_SKILL}), load it, and ${RECHECK}.`;
 
 const opusReviewPrompt = `You are reviewing an unpushed feature branch before it becomes a PR. Repo root is the current directory; the branch lives in the worktree at ${worktree}. Read AGENTS.md first and load the skills it names for code and tests; their conventions are binding, and convention violations that tooling cannot catch are in scope.
 
@@ -938,25 +950,37 @@ async function followDocChanges(docFilesChanged, rebased, tag) {
   return { pushed: moved };
 }
 
-// The report needs an open PR, so it is published here, before the first CI
-// watch. A failed publish never stops the run: the caller can publish by hand,
-// and CI still runs.
-if (scan.verifySkill) {
-  const published = await agent(
-    `Publish the verify report for PR #${pr.number} in ${prRepo}, from the worktree at ${scan.worktreePath}. Load the repo's verify skill at ${scan.verifySkill}, and publish the report as that skill says. The agent that built the change has already verified it and recorded the verdicts, so publish what is recorded: verify nothing again, change no file in the repo, and commit and push nothing. Run each command from inside the worktree, and pass \`-R ${prRepo}\` to every \`gh\` command. Never print a token or a secret.
-
-Return ok=true once the report is published as the skill says. When you can't publish, such as when the skill's publish step fails or no verdict is recorded, return ok=false with what stopped you in reason.${notes()}`,
-    { label: 'publish-verify', model: 'sonnet', schema: PUBLISH_SCHEMA, phase: 'Open PR' },
-  );
+/** Records the latest publish of the verify report, whoever made it. */
+function recordPublish(published, who) {
   if (published && published.ok) {
     verifyPublish = { ok: true };
     log(`Verify report published to ${pr.url}`);
   } else {
-    const reason = published ? published.reason || 'the publish agent gave no reason' : 'the publish agent died or was skipped';
+    const reason = published ? published.reason || `${who} gave no reason` : `${who} died or was skipped`;
     verifyPublish = { ok: false, reason };
     log(`Verify report not published (${reason}); carrying on to CI`);
   }
 }
+
+/**
+ * Publishes the verify report with one agent. A failed publish never stops
+ * the run: the caller can publish by hand, and CI still runs.
+ */
+async function publishReport(label, phaseTitle) {
+  const published = await agent(
+    `Publish the verify report for PR #${pr.number} in ${prRepo}, from the worktree at ${scan.worktreePath}. Load the repo's verify skill at ${scan.verifySkill}, and publish the report as that skill says. The agent that built the change has already verified it and recorded the verdicts, so publish what is recorded. Publish whatever the skill says to publish, an empty report included: a change can have nothing to verify.
+
+When the verify skill marks a recorded verdict stale, such as after a rebase rewrote the commits, check again only those features as the skill says, record their verdicts, then publish. Verify nothing else. Change no file in the repo beyond what that check records, and commit and push nothing. Run each command from inside the worktree, and pass \`-R ${prRepo}\` to every \`gh\` command. Never print a token or a secret.
+
+Return ok=true once the report is published as the skill says, however few verdicts it holds. Return ok=false, with what stopped you in reason, only when the skill's publish command fails, or when you can't check a stale verdict again.${notes()}`,
+    { label, model: 'sonnet', schema: PUBLISH_SCHEMA, phase: phaseTitle },
+  );
+  recordPublish(published, 'the publish agent');
+}
+
+// The report needs an open PR, so it is published here, before the first CI
+// watch.
+if (scan.verifySkill) await publishReport('publish-verify', 'Open PR');
 
 // The open-PR agent didn't confirm the hashes it ticked, so check them now.
 if (ticksUnconfirmed) {
@@ -990,9 +1014,11 @@ enterStage('watch-ci');
 const verifyRules = scan.verifySkill
   ? `
 
-The repo has a verify skill at ${scan.verifySkill}. After a fix changes code, load it, and check again what the fix touches as that skill says, before the fix's commit. After your push, publish the verify report again as the skill says.
+The repo has a verify skill at ${scan.verifySkill}. After a fix changes code, load it, and ${RECHECK}. After your push, publish the verify report again as the skill says.
 
-When a failing check comes from the repo's verify setup, read the verify skill, verify what the check names as the skill says, and publish the report as the skill says. Push nothing unless code changed.`
+When a failing check comes from the repo's verify setup, read the verify skill, verify what the check names as the skill says, and publish the report as the skill says. Push nothing unless code changed.
+
+Return verifyPublish for your last publish: ok=true once the report is published, or ok=false with what stopped you in reason.`
   : '';
 for (let round = 0; ; round++) {
   const ci = await agent(
@@ -1070,8 +1096,14 @@ Return docFilesChanged for your commits.${notes()}`,
   }
   fixes += 1;
   if (fix.resolvedConflicts) rebaseConflicts = true;
+  // The fixer published after its push, so its outcome replaces the earlier one.
+  if (scan.verifySkill) {
+    recordPublish(fix.verifyPublish || { ok: false, reason: 'the CI fixer did not say whether it published the report' }, 'the CI fixer');
+  }
   const rebased = ci.failures.some((f) => f.check === 'merge-conflict');
   const followed = await followDocChanges(fix.docFilesChanged, rebased, `ci-${round + 1}`);
   if (followed.stop) return { stop: { ...followed.stop, rebaseConflicts } };
+  // A doc commit after the fixer's publish leaves the report a commit behind.
+  if (followed.pushed && scan.verifySkill) await publishReport(`publish-verify-ci-${round + 1}`, 'Watch CI');
 }
 }

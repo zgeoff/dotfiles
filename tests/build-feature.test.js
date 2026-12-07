@@ -283,7 +283,7 @@ const cleanPass = (files) => ({
  * Runs the workflow with stub agents for the doc check, the publish step and the CI stage.
  * `pass(label)` gives the doc pass agent's result, `ci` lists each CI watch
  * result in turn, and `fix` gives each CI fix result. `args` adds to the
- * workflow's args. `publish` gives the publish-verify agent's result, and `implement` adds to
+ * workflow's args. `publish(label)` gives a publish-verify agent's result, and `implement` adds to
  * the implement agent's. `answers(label)` gives the intended-answers agent's result.
  */
 async function stageRun({ scan, pass, ci, fix, publish, implement, reader, answers, openPrHashes = true, args = {} } = {}) {
@@ -312,7 +312,7 @@ async function stageRun({ scan, pass, ci, fix, publish, implement, reader, answe
       if (!openPrHashes || !deslop) return pr;
       return { ...pr, deslopCommit: deslop[1], coldReadCommit: coldRead[1] };
     }
-    if (label === 'publish-verify') return publish ? publish() : { ok: true };
+    if (label.startsWith('publish-verify')) return publish ? publish(label) : { ok: true };
     if (label.startsWith('watch-ci-')) return ciResults.length > 1 ? ciResults.shift() : ciResults[0];
     if (label.startsWith('fix-ci-')) return (fix || (() => ({ status: 'done', summary: 'Fixed.' })))(label);
     if (label.startsWith('retick-')) {
@@ -563,6 +563,7 @@ describe('build-feature verify', () => {
     expect(publish).toContain('Publish the verify report for PR #7 in example/shop');
     expect(publish).toContain("Load the repo's verify skill at /repo/.agents/skills/verify/SKILL.md, and publish the report as that skill says");
     expect(publish).toContain('commit and push nothing');
+    expect(publish).toContain('Verify nothing else.');
     expect(run.calls.find((c) => c.label === 'publish-verify').opts).toMatchObject({ model: 'sonnet', phase: 'Open PR' });
     expect(run.prompt('open-pr')).toContain('the publish step puts the verify report there');
     expect(run.result).toMatchObject({ status: 'ready', verifyPublish: { ok: true } });
@@ -575,12 +576,12 @@ describe('build-feature verify', () => {
   });
 
   test('a failed publish does not block the run, and the result holds its reason', async () => {
-    const run = await stageRun({ scan: verifyScan, publish: () => ({ ok: false, reason: 'no verdict is recorded for checkout' }) });
+    const run = await stageRun({ scan: verifyScan, publish: () => ({ ok: false, reason: 'the publish command exited 1' }) });
     expect(run.labels).toEqual(['implement', 'scan-repo', 'open-pr', 'publish-verify', 'watch-ci-1']);
     expect(run.result.status).toBe('ready');
     expect(run.result.verifyPublish.ok).toBe(false);
-    expect(run.result.verifyPublish.reason).toBe('no verdict is recorded for checkout');
-    expect(run.logs.some((line) => line.includes('no verdict is recorded for checkout'))).toBe(true);
+    expect(run.result.verifyPublish.reason).toBe('the publish command exited 1');
+    expect(run.logs.some((line) => line.includes('the publish command exited 1'))).toBe(true);
   });
 
   test('a publish agent that dies does not block the run either', async () => {
@@ -588,9 +589,91 @@ describe('build-feature verify', () => {
     expect(run.result).toMatchObject({ status: 'ready', verifyPublish: { ok: false, reason: 'the publish agent died or was skipped' } });
   });
 
-  test('a failed publish stays in the result when CI then fails', async () => {
-    const run = await stageRun({ scan: verifyScan, publish: () => ({ ok: false, reason: 'gh is logged out' }), ci: [red('test')] });
-    expect(run.result).toMatchObject({ status: 'ci-failed', verifyPublish: { ok: false, reason: 'gh is logged out' } });
+  test('the publish agent checks a stale verdict again before it publishes', async () => {
+    const publish = (await stageRun({ scan: verifyScan })).prompt('publish-verify');
+    expect(publish).toContain('When the verify skill marks a recorded verdict stale, such as after a rebase rewrote the commits, check again only those features as the skill says, record their verdicts, then publish.');
+    expect(publish).toContain("or when you can't check a stale verdict again");
+    expect(publish).not.toContain('verify nothing again');
+  });
+
+  test('the publish agent publishes an empty report, and fails only when the publish command does', async () => {
+    const publish = (await stageRun({ scan: verifyScan })).prompt('publish-verify');
+    expect(publish).toContain('Publish whatever the skill says to publish, an empty report included');
+    expect(publish).toContain('Return ok=true once the report is published as the skill says, however few verdicts it holds.');
+    expect(publish).toContain("only when the skill's publish command fails");
+    expect(publish).not.toContain('no verdict is recorded');
+  });
+
+  test('a CI fixer whose publish fails replaces an earlier publish that worked', async () => {
+    const run = await stageRun({
+      scan: verifyScan,
+      ci: [red('test'), green],
+      fix: () => ({ status: 'done', summary: 'Fixed.', verifyPublish: { ok: false, reason: 'gh is logged out' } }),
+    });
+    expect(run.result).toMatchObject({ status: 'ready', verifyPublish: { ok: false, reason: 'gh is logged out' } });
+    expect(run.logs).toContain('Verify report not published (gh is logged out); carrying on to CI');
+  });
+
+  test('a CI fixer whose publish works replaces an earlier publish that failed', async () => {
+    const run = await stageRun({
+      scan: verifyScan,
+      publish: () => ({ ok: false, reason: 'the publish command exited 1' }),
+      ci: [red('test'), green],
+      fix: () => ({ status: 'done', summary: 'Fixed.', verifyPublish: { ok: true } }),
+    });
+    expect(run.result.verifyPublish).toEqual({ ok: true });
+  });
+
+  test('a CI fixer that returns no publish outcome leaves no earlier one standing', async () => {
+    const run = await stageRun({ scan: verifyScan, ci: [red('test'), green] });
+    expect(run.result.verifyPublish).toEqual({ ok: false, reason: 'the CI fixer did not say whether it published the report' });
+  });
+
+  test('the CI fixer returns how its publish went', async () => {
+    const run = await stageRun({ scan: verifyScan, ci: [red('test'), green] });
+    expect(run.prompt('fix-ci-1')).toContain('Return verifyPublish for your last publish');
+    const schema = run.calls.find((c) => c.label === 'fix-ci-1').opts.schema;
+    expect(schema.properties.verifyPublish.required).toEqual(['ok']);
+    expect(schema.required || []).not.toContain('verifyPublish');
+  });
+
+  test('the latest publish outcome reaches the result when CI stays red', async () => {
+    const run = await stageRun({
+      scan: verifyScan,
+      ci: [red('test')],
+      fix: (label) => ({ status: 'done', summary: 'Fixed.', verifyPublish: { ok: false, reason: `${label} could not publish` } }),
+    });
+    expect(run.labels.filter((l) => l.startsWith('fix-ci-'))).toEqual(['fix-ci-1', 'fix-ci-2']);
+    expect(run.result).toMatchObject({ status: 'ci-failed', verifyPublish: { ok: false, reason: 'fix-ci-2 could not publish' } });
+  });
+
+  test('a doc commit pushed after a CI fix gets the report published again', async () => {
+    const run = await stageRun({
+      scan: { ...docScan, verifySkill: verifyScan.verifySkill },
+      publish: (label) => (label === 'publish-verify' ? { ok: true } : { ok: false, reason: 'the publish command exited 1' }),
+      ci: [red('docs'), green],
+      fix: () => ({ status: 'done', summary: 'Fixed.', docFilesChanged: [quotaDoc.path], verifyPublish: { ok: true } }),
+    });
+    expect(run.labels.slice(run.labels.indexOf('fix-ci-1'))).toEqual(['fix-ci-1', 'deslop-ci-1', 'retick-ci-1', 'publish-verify-ci-1', 'watch-ci-2']);
+    const later = run.calls.find((c) => c.label === 'publish-verify-ci-1');
+    expect(later.opts).toMatchObject({ model: 'sonnet', phase: 'Watch CI' });
+    expect(later.prompt).toBe(run.prompt('publish-verify'));
+    expect(run.result).toMatchObject({ status: 'ready', verifyPublish: { ok: false, reason: 'the publish command exited 1' } });
+  });
+
+  test('a CI fix with no doc commit after it starts no second publish agent', async () => {
+    const run = await stageRun({ scan: { ...docScan, verifySkill: verifyScan.verifySkill }, ci: [red('test'), green] });
+    expect(run.labels.filter((l) => l.startsWith('publish-verify'))).toEqual(['publish-verify']);
+  });
+
+  test('a doc commit after a CI fix publishes nothing in a repo with no verify skill', async () => {
+    const run = await stageRun({
+      scan: docScan,
+      ci: [red('docs'), green],
+      fix: () => ({ status: 'done', summary: 'Fixed.', docFilesChanged: [quotaDoc.path] }),
+    });
+    expect(run.labels.filter((l) => l.startsWith('publish-verify'))).toEqual([]);
+    expect(run.result.verifyPublish).toBeNull();
   });
 
   test('the CI watcher counts no check as passed, with or without a verify skill', async () => {
@@ -627,11 +710,11 @@ describe('build-feature verify', () => {
     expect(run.prompt('fix-ci-1')).not.toMatch(/verify (skill|report|setup)/i);
   });
 
-  test('CI fixes share one budget of 2 for the whole run', async () => {
-    const run = await stageRun({ scan: verifyScan, ci: [red('test'), red('verify'), red('verify')] });
-    expect(run.labels.filter((l) => l.startsWith('fix-ci-'))).toEqual(['fix-ci-1', 'fix-ci-2']);
-    expect(run.labels.filter((l) => l.startsWith('watch-ci-'))).toEqual(['watch-ci-1', 'watch-ci-2', 'watch-ci-3']);
-    expect(run.result).toMatchObject({ status: 'ci-failed' });
+  test('CI that goes green after one fix ends the run, with no later watch and no second fix budget', async () => {
+    const run = await stageRun({ scan: verifyScan, ci: [red('test'), green, red('verify'), red('verify'), red('verify')] });
+    expect(run.labels.filter((l) => l.startsWith('fix-ci-'))).toEqual(['fix-ci-1']);
+    expect(run.labels.at(-1)).toBe('watch-ci-2');
+    expect(run.result).toMatchObject({ status: 'ready' });
   });
 
   test('no prompt names a verify command, a journey, a batch or a gate check', async () => {
@@ -707,6 +790,7 @@ describe('build-feature models', () => {
       'fix-ci-1': 'sonnet',
       'deslop-ci-1': 'sonnet',
       'retick-ci-1': 'haiku',
+      'publish-verify-ci-1': 'sonnet',
       'watch-ci-2': 'haiku',
     });
   });

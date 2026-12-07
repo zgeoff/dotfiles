@@ -39,7 +39,7 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 | `prNumber` | number | none | An existing PR to push to and mark ready, in place of a new one. Pass it to each later run of a split job. |
 | `verifyCommands` | string[] | none | Shell commands that check the whole repo, such as a full build, for a change that crosses packages. The run gets each one green before its last commit. |
 | `review` | `'none'`, `'codex'` or `'opus'` | `'none'` | Who reviews the diff before the PR opens. See the next table. |
-| `builderModel` | `'haiku'`, `'sonnet'`, `'opus'` or `'fable'` | `'sonnet'` | The model that writes the code: the implement agent, the review fixer and the CI fixer. Every other agent keeps its own model. Pass another model only when the user names it. |
+| `builderModel` | `'haiku'`, `'sonnet'`, `'opus'` or `'fable'` | `'sonnet'` | The model that writes the code: the implement agent, the review fixer and the CI fixer. Pass another model only when the user names it. |
 | `resumeNotes` | string | none | Lines for a [resumed run](#resume-a-run), such as the fix you made. |
 | `resumeFrom` | `'implement'`, `'review'`, `'doc-check'`, `'open-pr'` or `'watch-ci'` | none | The first stage whose prompts get `resumeNotes`. Required with `resumeNotes`. |
 
@@ -55,7 +55,7 @@ The run's agents read each repo's own AGENTS.md and CLAUDE.md for its setup, suc
 
 When the branch changes a doc or a skill file, as the repo's docs checks count them, fresh agents cold-read and deslop them before the PR opens. The run ticks the Deslop and Cold read lines in the PR body when the repo's PR template has them. When a later commit changes a doc, one agent deslops what changed, and the Deslop line moves to its commit.
 
-When the repo has a verify skill, the agent that builds the change verifies it before its last commit, as that skill says. The run publishes the verify report once the PR is open, before it watches CI. After a fix changes code, each fixer checks again what the fix touches, and the CI fixer publishes the report again. The run names no verify command, because each repo's verify skill says how to verify. The reviewer raises no finding about the published verify report, which is not in the diff.
+When the repo has a verify skill, the agent that builds the change verifies it before its last commit, as that skill says. The run publishes the verify report once the PR is open, before it watches CI. The agent that publishes checks again only the verdicts the skill marks stale, such as after a rebase. Each fixer checks again what its fix touches. The CI fixer publishes the report again, and so does the run after a doc commit that follows a CI fix. The reviewer raises no finding about the published report, which is not in the diff.
 
 ## Act on the result
 
@@ -74,7 +74,7 @@ Then act on each of these fields that the result holds:
 - `reviewedBy` lists `codex`, `opus` or both, and is empty when `review` was `'none'`. When it lists only `opus` after you passed `'codex'`, tell the user that Codex was unavailable for the whole run.
 - `minorFindings` holds the review findings that didn't block the PR. Answer each one on the PR: fix it, or reply with why not.
 - `docCheck` is null when the run checked no doc. Otherwise `stillDiffer` lists each cold-read answer that still differed after the one read. Fix each one, and tell the user. Bring each item in `openItems` to the user.
-- `verifyPublish` is null when the repo has no verify skill. When `ok` is false, publish the verify report yourself, as the repo's verify skill says, then watch CI.
+- `verifyPublish` is null when the repo has no verify skill. Otherwise it holds the run's latest publish. When `ok` is false, publish the verify report yourself, as that skill says, then watch CI.
 
 The branch and the worktree stay in place after every result. Remove them once the PR merges.
 
@@ -86,11 +86,11 @@ The branch and the worktree stay in place after every result. Remove them once t
 
 On a resume, the Workflow tool replays each agent's cached result up to the first agent whose prompt or options changed, then runs that agent and every later one. A stage that ended `blocked` replays too, so a resume with the same `args` ends `blocked` again.
 
-To get past a block, leave `plan` as it was, and put what changed in `resumeNotes`, such as the fix you made. Set `resumeFrom` to the result's `stage`, or to an earlier stage when the fix changes what an earlier stage did. Pass `'review'` for `review-fix`, `'doc-check'` for `scan`, and `'watch-ci'` for `ci-fix`. The notes go into the prompts of that stage and every later one, so each earlier stage replays. The cold reader never gets them: it reads the docs blind.
+To get past a block, leave `plan` as it was, and put what changed in `resumeNotes`, such as the fix you made. Set `resumeFrom` to the result's `stage`, or to an earlier stage when the fix changes what an earlier stage did. Pass `'review'` for `review-fix`, `'doc-check'` for `scan`, and `'watch-ci'` for `ci-fix`. The notes go into the prompts of that stage and every later one, so each earlier stage replays.
 
 On a second resume, keep `resumeFrom`, and add lines to the end of the same notes. Any change to the notes changes every prompt from the first `resumeFrom` on, so the run reruns from that stage.
 
-When the plan itself is wrong, change `plan`. The run reruns from the implement stage, on the same branch, because only that stage's prompt holds the plan. Each later stage that needs the plan reads `.build-feature/plan.md` in the worktree, which git ignores.
+When the plan itself is wrong, change `plan`. The run reruns from the implement stage, on the same branch, because only that stage's prompt holds the plan.
 
 ## Gotchas
 
