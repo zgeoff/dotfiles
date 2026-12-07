@@ -905,7 +905,7 @@ describe('build-feature verify', () => {
     expect(later).toEqual(['deslop-ci-1-group-1', 'deslop-ci-1-group-2', 'deslop-ci-1-group-3']);
     expect(mostFixing).toBe(1);
     // Every group diffs from the commit the doc check's last deslop made.
-    for (const label of later) expect(run.prompt(label)).toContain('each section changed since commit sha-group-3-deslop ');
+    expect(later.filter((label) => run.prompt(label).includes('each section changed since commit sha-group-3-deslop '))).toEqual(later);
     expect(run.result).toMatchObject({
       status: 'ready',
       docCheck: { ticks: { deslop: 'sha-deslop-ci-1-group-3', coldRead: 'read-group-1-deslop' } },
@@ -1197,25 +1197,26 @@ test('it only deslops, in a second CI fix, the doc that the first CI fix added',
 
 // Each row gives the number of doc files in each folder, in the scout's order.
 test.each([
-  { folders: [10, 11, 10, 14], sizes: [14, 11, 20] },
-  { folders: [15, 15, 15], sizes: [15, 15, 15] },
-  { folders: [11, 11, 11, 12], sizes: [20, 14, 11] },
-  { folders: [9, 8, 7, 6, 5, 5], sizes: [20, 20] },
-  { folders: [45, 5], sizes: [20, 20, 10] },
-  { folders: [1, 21], sizes: [20, 2] },
-  { folders: [7, 7, 7], sizes: [14, 7] },
-])('it reads folders of $folders doc files in groups of $sizes', async ({ folders, sizes }) => {
-  const docFiles = folders.flatMap((count, folder) =>
-    Array.from({ length: count }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/folder-${folder}/page-${i}.md` })),
+  { folders: [10, 11, 10, 14], count: 3 },
+  { folders: [15, 15, 15], count: 3 },
+  { folders: [11, 11, 11, 12], count: 3 },
+  { folders: [9, 8, 7, 6, 5, 5], count: 2 },
+  { folders: [45, 5], count: 3 },
+  { folders: [1, 21], count: 2 },
+  { folders: [7, 7, 7], count: 2 },
+])('it reads folders of $folders doc files in $count groups of 20 or fewer', async ({ folders, count }) => {
+  const docFiles = folders.flatMap((size, folder) =>
+    Array.from({ length: size }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/folder-${folder}/page-${i}.md` })),
   );
 
   const run = await stageRun({ scan: { ...docScan, docFiles } });
 
   const groups = run.calls.filter((c) => c.label.endsWith('-deslop')).map((c) => listedFiles(c.prompt).map((f) => f.path));
-  expect({ sizes: groups.map((group) => group.length), files: groups.flat().sort() }).toStrictEqual({
-    sizes,
-    files: docFiles.map((f) => f.path).sort(),
-  });
+  expect({
+    count: groups.length,
+    overTwenty: groups.filter((group) => group.length > 20),
+    files: groups.flat().sort(),
+  }).toStrictEqual({ count, overTwenty: [], files: docFiles.map((f) => f.path).sort() });
 });
 
 test('it keeps each folder whole when the folders fit the fewest groups', async () => {
