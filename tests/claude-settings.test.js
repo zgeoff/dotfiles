@@ -241,6 +241,30 @@ test('it sets the advisor model on a machine that is not personal', async () => 
   expect(JSON.parse(result.stdout.toString()).advisorModel).toBe('fable');
 });
 
+test('it turns off the Cloudflare skills and keeps a skill override the machine has set', async () => {
+  const ctx = setupTest();
+  const live = { skillOverrides: { 'heron:nest': 'name-only', 'cloudflare:wrangler': 'on' } };
+
+  const result = await ctx.applySettings(live, { personal: false, decrypted: {} });
+  const overrides = JSON.parse(result.stdout.toString()).skillOverrides;
+
+  expect({
+    kept: overrides['heron:nest'],
+    wrangler: overrides['cloudflare:wrangler'],
+    cloudflareOff: Object.entries(overrides).filter(
+      ([name, state]) => name.startsWith('cloudflare:') && state === 'off',
+    ).length,
+  }).toStrictEqual({ kept: 'name-only', wrangler: 'off', cloudflareOff: 24 });
+});
+
+test('it gives the skill list 2% of the context window on every machine', async () => {
+  const ctx = setupTest();
+
+  const result = await ctx.applySettings({}, { personal: false, decrypted: {} });
+
+  expect(JSON.parse(result.stdout.toString()).skillListingBudgetFraction).toBe(0.02);
+});
+
 test('it keeps a plugin that a machine that is not personal has turned on, beside worktrunk', async () => {
   const ctx = setupTest();
   const live = { enabledPlugins: { 'codex-image@codex-image-in-cc': true } };
