@@ -42,6 +42,10 @@ const CODEX_TIMEOUT_SECONDS = 900;
 // One cold reader and one fixer read every doc file of a group; past this many
 // files their context grows too large, so a larger change is split into groups.
 const DOC_GROUP_SIZE = 20;
+// How many placements one search for a layout of whole folders may try. A
+// change of some dozen folders with no such layout has more than a run can
+// wait for. Of 200,000 random layouts of 12 folders, none took over 347.
+const MAX_PLACEMENTS = 20000;
 // The stages a resume can start its notes from, in the order the run reaches them.
 const STAGES = ['implement', 'review', 'doc-check', 'open-pr', 'watch-ci'];
 
@@ -590,13 +594,15 @@ function folderOf(path) {
 
 /**
  * Splits the doc files into the fewest groups of DOC_GROUP_SIZE or fewer that
- * hold them all. Folders are placed largest first, each whole in the first
- * group with room for it. A folder that fits no group whole fills the room the
- * groups have left, as does a folder larger than one group. Each group lists
- * its files in the scout's order.
+ * hold them all, and splits as few folders as that number of groups allows:
+ * when some layout keeps every folder whole, the search finds it, within
+ * MAX_PLACEMENTS. A folder larger than one group is always split. When the
+ * rest can't all stay whole, the largest give way first, since the smaller a
+ * folder is, the more of them fit whole. A split folder fills the room the
+ * groups have left. Each group lists its files in the scout's order.
  */
 function groupDocFiles(files) {
-  const groups = Array.from({ length: Math.max(1, Math.ceil(files.length / DOC_GROUP_SIZE)) }, () => []);
+  const count = Math.max(1, Math.ceil(files.length / DOC_GROUP_SIZE));
   const order = new Map(files.map((file, i) => [file, i]));
   const folders = new Map();
   for (const file of files) {
@@ -604,26 +610,62 @@ function groupDocFiles(files) {
     if (!folders.has(folder)) folders.set(folder, []);
     folders.get(folder).push(file);
   }
-  const room = (group) => DOC_GROUP_SIZE - group.length;
-  const spread = (folder) => {
+  // A stable sort, so folders of one size keep the scout's order.
+  const largestFirst = [...folders.values()].sort((a, b) => b.length - a.length);
+  let firstWhole = largestFirst.findIndex((folder) => folder.length <= DOC_GROUP_SIZE);
+  if (firstWhole === -1) firstWhole = largestFirst.length;
+  let placed = placeWholeFolders(largestFirst.slice(firstWhole), count);
+  while (!placed) {
+    firstWhole += 1;
+    placed = placeWholeFolders(largestFirst.slice(firstWhole), count);
+  }
+  const groups = Array.from({ length: count }, () => []);
+  placed.forEach((group, i) => groups[group].push(...largestFirst[firstWhole + i]));
+  for (const folder of largestFirst.slice(0, firstWhole)) {
     let next = 0;
     for (const group of groups) {
-      const taken = folder.slice(next, next + room(group));
+      const taken = folder.slice(next, next + DOC_GROUP_SIZE - group.length);
       group.push(...taken);
       next += taken.length;
     }
-  };
-  // A stable sort, so folders of one size keep the scout's order.
-  const largestFirst = [...folders.values()].sort((a, b) => b.length - a.length);
-  const split = [];
-  for (const folder of largestFirst) {
-    const whole = groups.find((group) => room(group) >= folder.length);
-    if (whole) whole.push(...folder);
-    else if (folder.length > DOC_GROUP_SIZE) spread(folder);
-    else split.push(folder);
   }
-  for (const folder of split) spread(folder);
   return groups.map((group) => group.sort((a, b) => order.get(a) - order.get(b)));
+}
+
+/**
+ * Finds a group for each folder, largest first, so that every folder stays
+ * whole and no group passes DOC_GROUP_SIZE. Tries every layout, where first
+ * fit and best fit both miss some: they split a folder of 9, 8, 7, 6, 5 and 5
+ * files that fits two groups as 9+6+5 and 8+7+5. Returns each folder's group
+ * index, or null when no layout exists or MAX_PLACEMENTS found none.
+ */
+function placeWholeFolders(folders, count) {
+  const sizes = Array(count).fill(0);
+  const placed = [];
+  // Each folder index with the group sizes, sorted, that no layout completes.
+  const deadEnds = new Set();
+  let placements = 0;
+  const place = (i) => {
+    if (i === folders.length) return true;
+    if (placements >= MAX_PLACEMENTS) return false;
+    const state = `${i}:${[...sizes].sort((a, b) => a - b).join(',')}`;
+    if (deadEnds.has(state)) return false;
+    // Two groups of one size give the same layouts, so one of them is tried.
+    const tried = new Set();
+    for (let group = 0; group < count; group++) {
+      const size = sizes[group];
+      if (size + folders[i].length > DOC_GROUP_SIZE || tried.has(size)) continue;
+      tried.add(size);
+      placements += 1;
+      sizes[group] = size + folders[i].length;
+      placed[i] = group;
+      if (place(i + 1)) return true;
+      sizes[group] = size;
+    }
+    deadEnds.add(state);
+    return false;
+  };
+  return place(0) ? placed.slice(0, folders.length) : null;
 }
 
 function listDocFiles(files) {

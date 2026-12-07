@@ -1195,16 +1195,20 @@ test('it only deslops, in a second CI fix, the doc that the first CI fix added',
   });
 });
 
-// Each row gives the number of doc files in each folder, in the scout's order.
+// Each row gives the number of doc files in each folder, in the scout's order,
+// and how many folders no layout of that many groups keeps whole.
 test.each([
-  { folders: [10, 11, 10, 14], count: 3 },
-  { folders: [15, 15, 15], count: 3 },
-  { folders: [11, 11, 11, 12], count: 3 },
-  { folders: [9, 8, 7, 6, 5, 5], count: 2 },
-  { folders: [45, 5], count: 3 },
-  { folders: [1, 21], count: 2 },
-  { folders: [7, 7, 7], count: 2 },
-])('it reads folders of $folders doc files in $count groups of 20 or fewer', async ({ folders, count }) => {
+  { folders: [10, 11, 10, 14], count: 3, split: 0 },
+  { folders: [15, 15, 15], count: 3, split: 0 },
+  { folders: [11, 11, 11, 12], count: 3, split: 1 },
+  { folders: [9, 8, 7, 6, 5, 5], count: 2, split: 0 },
+  { folders: [6, 6, 6, 6, 6, 5, 5], count: 2, split: 1 },
+  { folders: [8, 8, 8, 8, 8], count: 2, split: 1 },
+  { folders: [45, 5], count: 3, split: 1 },
+  { folders: [21, 13, 13, 13], count: 3, split: 1 },
+  { folders: [1, 21], count: 2, split: 1 },
+  { folders: [7, 7, 7], count: 2, split: 0 },
+])('it reads folders of $folders doc files in $count groups of 20 or fewer, and splits $split', async ({ folders, count, split }) => {
   const docFiles = folders.flatMap((size, folder) =>
     Array.from({ length: size }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/folder-${folder}/page-${i}.md` })),
   );
@@ -1212,11 +1216,13 @@ test.each([
   const run = await stageRun({ scan: { ...docScan, docFiles } });
 
   const groups = run.calls.filter((c) => c.label.endsWith('-deslop')).map((c) => listedFiles(c.prompt).map((f) => f.path));
+  const groupsHolding = (folder) => groups.filter((group) => group.some((path) => path.includes(`/folder-${folder}/`)));
   expect({
     count: groups.length,
     overTwenty: groups.filter((group) => group.length > 20),
     files: groups.flat().sort(),
-  }).toStrictEqual({ count, overTwenty: [], files: docFiles.map((f) => f.path).sort() });
+    split: folders.filter((_, folder) => groupsHolding(folder).length > 1).length,
+  }).toStrictEqual({ count, overTwenty: [], files: docFiles.map((f) => f.path).sort(), split });
 });
 
 test('it keeps each folder whole when the folders fit the fewest groups', async () => {
@@ -1231,4 +1237,64 @@ test('it keeps each folder whole when the folders fit the fewest groups', async 
     .filter((c) => c.label.endsWith('-deslop'))
     .map((c) => [...new Set(listedFiles(c.prompt).map((f) => folderOf(f.path)))]);
   expect(groups).toStrictEqual([['folder-3'], ['folder-1'], ['folder-0', 'folder-2']]);
+});
+
+test('it gives each answer writer the doc files of its group\'s reader, and each of 45 docs to one group', async () => {
+  const docFiles = Array.from({ length: 45 }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/guides/page-${i}.md` }));
+
+  const run = await stageRun({ scan: { ...docScan, docFiles } });
+
+  const read = run.calls.filter((c) => c.label.endsWith('-cold-read')).map((c) => [...c.prompt.matchAll(/^The file: (\S+)$/gm)].map((m) => m[1]));
+  const answered = run.calls.filter((c) => c.label.endsWith('-cold-answers')).map((c) => listedFiles(c.prompt).map((f) => f.path));
+  const paths = docFiles.map((f) => f.path);
+  expect({ read, answered }).toStrictEqual({
+    read: [paths.slice(0, 20), paths.slice(20, 40), paths.slice(40)],
+    answered: [paths.slice(0, 20), paths.slice(20, 40), paths.slice(40)],
+  });
+});
+
+test('it gives each of 45 docs that a CI fix changes to one deslop agent', async () => {
+  const docFiles = Array.from({ length: 45 }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/guides/page-${i}.md` }));
+  const paths = docFiles.map((f) => f.path);
+
+  const run = await stageRun({
+    scan: { ...docScan, docFiles },
+    ci: [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'a link is broken' }] }, { conclusion: 'green', failures: [] }],
+    fix: () => ({ status: 'done', summary: 'Fixed the links.', docFilesChanged: paths }),
+  });
+
+  const deslopped = run.calls.filter((c) => c.label.startsWith('deslop-ci-1-')).map((c) => listedFiles(c.prompt).map((f) => f.path));
+  expect(deslopped).toStrictEqual([paths.slice(0, 20), paths.slice(20, 40), paths.slice(40)]);
+});
+
+test('it gives each of 45 docs that a CI fix adds to one reader, one answer writer and one fixing agent', async () => {
+  const paths = Array.from({ length: 45 }, (_, i) => `/repo/docs/guides/page-${i}.md`);
+
+  const run = await stageRun({
+    ci: [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'the pages are missing' }] }, { conclusion: 'green', failures: [] }],
+    fix: () => ({ status: 'done', summary: 'Added the pages.', docFilesChanged: paths }),
+  });
+
+  const listedBy = (ending) => run.calls.filter((c) => c.label.endsWith(ending)).map((c) => listedFiles(c.prompt).map((f) => f.path));
+  const read = run.calls.filter((c) => c.label.endsWith('-cold-read')).map((c) => [...c.prompt.matchAll(/^The file: (\S+)$/gm)].map((m) => m[1]));
+  const groups = [paths.slice(0, 20), paths.slice(20, 40), paths.slice(40)];
+  expect({ read, answered: listedBy('-cold-answers'), fixed: listedBy('-deslop') }).toStrictEqual({ read: groups, answered: groups, fixed: groups });
+});
+
+test('it gives each doc of a CI fix that changes 30 read docs and adds 30 to one agent', async () => {
+  const docFiles = Array.from({ length: 30 }, (_, i) => ({ ...quotaDoc, path: `/repo/docs/guides/page-${i}.md` }));
+  const changed = docFiles.map((f) => f.path);
+  const added = Array.from({ length: 30 }, (_, i) => `/repo/docs/runbooks/page-${i}.md`);
+
+  const run = await stageRun({
+    scan: { ...docScan, docFiles },
+    ci: [{ conclusion: 'red', failures: [{ check: 'docs', summary: 'the pages are missing' }] }, { conclusion: 'green', failures: [] }],
+    fix: () => ({ status: 'done', summary: 'Added the pages.', docFilesChanged: [...changed, ...added] }),
+  });
+
+  const listedBy = (pattern) => run.calls.filter((c) => pattern.test(c.label)).map((c) => listedFiles(c.prompt).map((f) => f.path));
+  expect({ coldRead: listedBy(/^ci-1-group-\d-deslop$/), deslopped: listedBy(/^deslop-ci-1-/) }).toStrictEqual({
+    coldRead: [added.slice(0, 20), added.slice(20)],
+    deslopped: [changed.slice(0, 20), changed.slice(20)],
+  });
 });
