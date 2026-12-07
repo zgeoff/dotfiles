@@ -51,17 +51,15 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 
 Pass `review: 'codex'` when the change needs a local review under the "Building and reviewing" rules in CLAUDE.md. Pass `'opus'` only when the user names that model.
 
-The reviewer raises no finding about the published verify report, which is not in the diff.
-
 The run's agents read each repo's own AGENTS.md and CLAUDE.md for its setup, such as the dependency install and the test services. When they can't find a step the repo needs, add it to that repo's AGENTS.md.
 
 When the branch changes a doc or a skill file, as the repo's docs checks count them, fresh agents cold-read and deslop them before the PR opens. The run ticks the Deslop and Cold read lines in the PR body when the repo's PR template has them. When a later commit changes a doc, one agent deslops what changed, and the Deslop line moves to its commit.
 
-When the repo has a verify skill, the agent that builds the change verifies it before its last commit, as that skill says. The run publishes the verify report once the PR is open, before it watches CI. After a fix changes code, each fixer checks again what the fix touches, and the CI fixer publishes the report again.
+When the repo has a verify skill, the agent that builds the change verifies it before its last commit, as that skill says. The run publishes the verify report once the PR is open, before it watches CI. After a fix changes code, each fixer checks again what the fix touches, and the CI fixer publishes the report again. The run names no verify command, because each repo's verify skill says how to verify. The reviewer raises no finding about the published verify report, which is not in the diff.
 
 ## Act on the result
 
-The run fixes blocking review findings for up to 2 rounds, then red CI for up to 2 rounds. Read the run's `status`, then act on it:
+The run fixes blocking review findings for up to 2 rounds, then red CI for up to 2 rounds, and hands you what is left. Read the run's `status`, then act on it:
 
 | `status` | What you do |
 | --- | --- |
