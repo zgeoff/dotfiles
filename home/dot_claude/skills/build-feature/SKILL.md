@@ -50,7 +50,7 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 | `resumeNotes` | string | none | Lines for a [resumed run](./references/resume.md), such as the fix you made. |
 | `resumeFrom` | `'implement'`, `'review'`, `'doc-check'`, `'open-pr'` or `'watch-ci'` | none | The first stage whose prompts get `resumeNotes`. Required with `resumeNotes`. |
 
-Pass a Claude model, a Codex family or a Codex model ID, as [Models](./references/models.md) says, and only when the user names one. Pass `review: 'none'` only when the user's rules need no review for the change.
+Pass a Claude model, a Codex family or a Codex model ID (see [Models](./references/models.md)), and only when the user names one. Pass `review: 'none'` only when the user's rules need no review for the change.
 
 ## What the run does
 

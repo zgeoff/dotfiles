@@ -18,6 +18,6 @@ The run calls `codex exec` read-only, with the command in second-opinion's comma
 
 Codex reads the repo's AGENTS.md and the skills under `.agents/skills`, and your rules and approvals under `~/.codex`. It can't see a skill that lives only under `.claude/skills`. When the plan depends on one, name the skill's path in the plan.
 
-Codex edits in its workspace-write sandbox, and each `git commit` runs outside it under your Codex approvals. The gpg check in [Before you run it](../SKILL.md#before-you-run-it) covers Codex's commits too. When your approvals don't allow a commit, the step fails.
+Codex edits in its workspace-write sandbox, and each `git commit` runs outside it under your Codex approvals. Run the gpg check in [Before you run it](../SKILL.md#before-you-run-it) for Codex's commits too. When your approvals don't allow a commit, the step fails.
 
 When Codex fails, exits non-zero or runs past 90 minutes, the run ends `blocked`, and its `reason` starts with "Codex builder failed:". Read Codex's output in `codex.log`, in the scratch folder the reason names. The run never switches to a Claude builder, because the user chose who builds. Tell the user, and resume with a Claude `builderModel` only when the user names one.
