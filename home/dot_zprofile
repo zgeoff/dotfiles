@@ -1,6 +1,11 @@
 # ensure path arrays do not contain duplicates
 typeset -gU cdpath fpath mailpath path
 
+# macOS runs path_helper in /etc/zprofile, which moves Homebrew ahead of the PATH a login shell
+# inherits. Put ~/.local/bin back in front, so a non-interactive login shell, such as an agent's,
+# runs the wrappers there, such as gh, ahead of Homebrew's copies.
+[[ "$OSTYPE" == darwin* ]] && path=("$HOME/.local/bin" "${path[@]}")
+
 # set the default Less options.
 # mouse-wheel scrolling has been disabled by -X (disable screen clearing)
 # remove -X and -F (exit if the content fits on one screen) to enable it
