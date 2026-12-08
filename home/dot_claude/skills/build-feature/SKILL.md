@@ -39,7 +39,7 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 | `prNumber` | number | none | An existing PR to push to and mark ready, in place of a new one. Pass it to each later run of a split job. |
 | `verifyCommands` | string[] | none | Shell commands that check the whole repo, such as a full build, for a change that crosses packages. The run gets each one green before its last commit. |
 | `review` | `'none'`, `'codex'` or `'opus'` | `'none'` | Who reviews the diff before the PR opens. See the next table. |
-| `builderModel` | `'haiku'`, `'sonnet'`, `'opus'` or `'fable'` | `'sonnet'` | The model that writes the code: the implement agent, the review fixer and the CI fixer. Pass another model only when the user names it. |
+| `builderModel` | string | `'sonnet'` | The model that writes the code: the implement agent, the review fixer and the CI fixer. Pass another model only when the user names it: a Claude model, or a Codex model (see [Codex builder](./references/codex-builder.md)). |
 | `resumeNotes` | string | none | Lines for a [resumed run](#resume-a-run), such as the fix you made. |
 | `resumeFrom` | `'implement'`, `'review'`, `'doc-check'`, `'open-pr'` or `'watch-ci'` | none | The first stage whose prompts get `resumeNotes`. Required with `resumeNotes`. |
 
@@ -55,7 +55,7 @@ The run's agents read each repo's own AGENTS.md and CLAUDE.md for its setup, suc
 
 When the branch changes a doc or a skill file, as the repo's docs checks count them, fresh agents cold-read and deslop them before the PR opens, in groups of 20 or fewer. The run ticks the Deslop and Cold read lines in the PR body when the repo's PR template has them. When a later commit changes a doc, fresh agents deslop what changed, and the Deslop line moves to their last commit. A doc that a later commit adds gets a cold read too, which moves the Cold read line.
 
-When the repo has a verify skill, the agent that builds the change verifies it before its last commit, as that skill says. The run publishes the verify report once the PR is open, before it watches CI. The agent that publishes checks again only the verdicts the skill marks stale, such as after a rebase. Each fixer checks again what its fix touches. The CI fixer publishes the report again, and so does the run after a doc commit that follows a CI fix. The reviewer raises no finding about the published report, which is not in the diff.
+When the repo has a verify skill, the agent that builds the change verifies it before its last commit, as that skill says, and the run publishes the verify report once the PR is open.
 
 ## Act on the result
 
