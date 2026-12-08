@@ -435,8 +435,8 @@ function codexBuilderPrompt(prompt, schema) {
   return `Hand one step of a feature build to Codex, and return Codex's reply. Do not do the step yourself, read the code, or change any file in the worktree.
 
 1. From the repo root, run \`git fetch origin\`. When ${worktree} does not exist, create it with \`git worktree add ${worktree} -b ${branch} origin/${base}\`, or with \`git worktree add ${worktree} ${branch}\` when the branch already exists.
-2. Make a scratch folder outside the repo with \`mktemp -d\`. Write the step's prompt, the text between the PROMPT markers below, to \`prompt.md\` in it, byte for byte. Write the schema, the JSON between the SCHEMA markers, to \`schema.json\` in it.
-3. Use ${model} as the Codex model. When it is empty, return status=blocked with blockedReason "Codex builder failed: no Codex model in the ${builderModel} family", summary "Codex did not finish the step" and every other required field empty, and stop.
+2. Use ${model} as the Codex model. When it is empty, return status=blocked with blockedReason "Codex builder failed: no Codex model in the ${builderModel} family", summary "Codex did not finish the step" and every other required field empty, and stop.
+3. Make a scratch folder outside the repo with \`mktemp -d\`. Write the step's prompt, the text between the PROMPT markers below, to \`prompt.md\` in it, byte for byte. Write the schema, the JSON between the SCHEMA markers, to \`schema.json\` in it.
 4. From the repo root, run this command in the background, and wait for it to exit. Put in the absolute repo root, the scratch folder and the model:
 
    \`timeout ${CODEX_BUILD_TIMEOUT_SECONDS} codex exec -C <repo root> -s workspace-write -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json - < <scratch>/prompt.md > <scratch>/codex.log 2>&1\`
