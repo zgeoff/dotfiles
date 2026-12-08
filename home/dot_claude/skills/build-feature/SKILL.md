@@ -39,7 +39,7 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 | `prNumber` | number | none | An existing PR to push to and mark ready, in place of a new one. Pass it to each later run of a split job. |
 | `verifyCommands` | string[] | none | Shell commands that check the whole repo, such as a full build, for a change that crosses packages. The run gets each one green before its last commit. |
 | `review` | `'none'`, `'codex'` or `'opus'` | `'none'` | Who reviews the diff before the PR opens. See the next table. |
-| `builderModel` | a Claude model (`'haiku'`, `'sonnet'`, `'opus'` or `'fable'`), a Codex family (`'sol'`, `'astra'`, `'luna'` or `'terra'`) or a Codex model ID such as `'gpt-6.2-sol'` | `'sonnet'` | The model that writes the code: the implement agent, the review fixer and the CI fixer. See [Build with Codex](#build-with-codex). Pass another model only when the user names it. |
+| `builderModel` | string | `'sonnet'` | The model that writes the code: the implement agent, the review fixer and the CI fixer. Pass another model only when the user names it: a Claude model, or a Codex model (see [Codex builder](./references/codex-builder.md)). |
 | `resumeNotes` | string | none | Lines for a [resumed run](#resume-a-run), such as the fix you made. |
 | `resumeFrom` | `'implement'`, `'review'`, `'doc-check'`, `'open-pr'` or `'watch-ci'` | none | The first stage whose prompts get `resumeNotes`. Required with `resumeNotes`. |
 
@@ -51,17 +51,11 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 
 Pass `review: 'codex'` when the change needs a local review under the "Building and reviewing" rules in CLAUDE.md. Pass `'opus'` only when the user names that model.
 
-### Build with Codex
-
-Pass a Codex family to build with the newest Codex model in that family, as `~/.codex/models_cache.json` lists it. Pass a Codex model ID to pin one model. A haiku agent hands each builder step to `codex exec`, in the workspace-write sandbox of the worktree, with the main repo's `.git` folder writable so Codex can commit. Codex loads the repo's skills from `.agents/skills`, and your rules and approvals from `~/.codex`.
-
-When Codex fails or runs past 90 minutes, the run ends `blocked`, with a `reason` that starts "Codex builder failed:". It never falls back to a Claude builder. The run pairs no reviewer with the builder, so pass the `review` you want.
-
 The run's agents read each repo's own AGENTS.md and CLAUDE.md for its setup, such as the dependency install and the test services. When they can't find a step the repo needs, add it to that repo's AGENTS.md.
 
 When the branch changes a doc or a skill file, as the repo's docs checks count them, fresh agents cold-read and deslop them before the PR opens, in groups of 20 or fewer. The run ticks the Deslop and Cold read lines in the PR body when the repo's PR template has them. When a later commit changes a doc, fresh agents deslop what changed, and the Deslop line moves to their last commit. A doc that a later commit adds gets a cold read too, which moves the Cold read line.
 
-When the repo has a verify skill, the agent that builds the change verifies it before its last commit, as that skill says. The run publishes the verify report once the PR is open, before it watches CI. The agent that publishes checks again only the verdicts the skill marks stale, such as after a rebase. Each fixer checks again what its fix touches. The CI fixer publishes the report again, and so does the run after a doc commit that follows a CI fix. The reviewer raises no finding about the published report, which is not in the diff.
+When the repo has a verify skill, the agent that builds the change verifies it before its last commit, as that skill says, and the run publishes the verify report once the PR is open.
 
 ## Act on the result
 

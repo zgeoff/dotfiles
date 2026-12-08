@@ -63,7 +63,7 @@ const CLAUDE_BUILDERS = ['haiku', 'sonnet', 'opus', 'fable'];
 const CODEX_FAMILIES = ['sol', 'astra', 'luna', 'terra'];
 const CODEX_MODEL_ID = /^gpt-\d+(\.\d+)*-[a-z]+$/;
 const builderModel = parsedArgs.builderModel === undefined ? 'sonnet' : parsedArgs.builderModel;
-const builderIsCodex = CODEX_FAMILIES.includes(builderModel) || CODEX_MODEL_ID.test(builderModel);
+const builderIsCodex = typeof builderModel === 'string' && (CODEX_FAMILIES.includes(builderModel) || CODEX_MODEL_ID.test(builderModel));
 
 if (!CLAUDE_BUILDERS.includes(builderModel) && !builderIsCodex) {
   throw new Error(
@@ -423,9 +423,12 @@ function codexModelCommand(family) {
 }
 
 /**
- * The prompt for the haiku agent that hands one builder step to Codex. It runs
- * Codex in the worktree's sandbox, with the main repo's git folder writable so
- * Codex can commit, and returns Codex's reply as the step's result.
+ * The prompt for the haiku agent that hands one builder step to Codex. Codex
+ * runs from the repo root, as a Claude builder does, so the step prompt's
+ * worktree paths resolve. Its sandbox keeps the git folder read-only, so each
+ * commit goes through the user's Codex approvals, and runs outside the sandbox
+ * once approved. The prompt goes in through stdin, because a long plan or CI
+ * log can pass the limit on one command-line argument.
  */
 function codexBuilderPrompt(prompt, schema) {
   const model = CODEX_FAMILIES.includes(builderModel) ? `the model that \`${codexModelCommand(builderModel)}\` prints` : `\`${builderModel}\``;
@@ -433,13 +436,13 @@ function codexBuilderPrompt(prompt, schema) {
 
 1. From the repo root, run \`git fetch origin\`. When ${worktree} does not exist, create it with \`git worktree add ${worktree} -b ${branch} origin/${base}\`, or with \`git worktree add ${worktree} ${branch}\` when the branch already exists.
 2. Make a scratch folder outside the repo with \`mktemp -d\`. Write the step's prompt, the text between the PROMPT markers below, to \`prompt.md\` in it, byte for byte. Write the schema, the JSON between the SCHEMA markers, to \`schema.json\` in it.
-3. Use ${model} as the Codex model. When it is empty, return status=blocked with blockedReason "no Codex model in the ${builderModel} family" and stop.
-4. From the repo root, run this command in the background, and wait for it to exit. Put in the absolute worktree path, the scratch folder and the model:
+3. Use ${model} as the Codex model. When it is empty, return status=blocked with blockedReason "Codex builder failed: no Codex model in the ${builderModel} family", summary "Codex did not finish the step" and every other required field empty, and stop.
+4. From the repo root, run this command in the background, and wait for it to exit. Put in the absolute repo root, the scratch folder and the model:
 
-   \`timeout ${CODEX_BUILD_TIMEOUT_SECONDS} codex exec -C <worktree> -s workspace-write --add-dir "$(git -C <worktree> rev-parse --path-format=absolute --git-common-dir)" -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json "$(cat <scratch>/prompt.md)" < /dev/null > <scratch>/codex.log 2>&1\`
+   \`timeout ${CODEX_BUILD_TIMEOUT_SECONDS} codex exec -C <repo root> -s workspace-write -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json - < <scratch>/prompt.md > <scratch>/codex.log 2>&1\`
 
-5. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves \`reply.json\` empty or not valid JSON, return status=blocked with a blockedReason that starts "Codex builder failed:" and gives the exit code and the last error line of \`codex.log\`, with summary "Codex did not finish the step" and every other required field empty.
-6. Otherwise run \`jq 'del(..|nulls)' <scratch>/reply.json\`, and return that JSON as your result, unchanged.
+5. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves \`reply.json\` empty or not valid JSON, return status=blocked with a blockedReason that starts "Codex builder failed:" and gives the exit code and the last error line of \`codex.log\`, with summary "Codex did not finish the step" and every other required field empty. Leave the scratch folder in place, and name it in the blockedReason, so the caller can read \`codex.log\`.
+6. Otherwise run \`jq 'del(..|nulls)' <scratch>/reply.json\`, delete the scratch folder, and return that JSON as your result, unchanged.
 
 PROMPT
 ${prompt}

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -1019,6 +1019,10 @@ describe('build-feature models', () => {
     );
   });
 
+  test('a builderModel array stops the run at its argument check, even around a Codex model ID', async () => {
+    await expect(dryRun({}, null, { builderModel: ['gpt-6.2-sol'] })).rejects.toThrow('builderModel must be a Claude model');
+  });
+
   test.each(['', null, false, 0, 'gpt-6.2', 'Sol', 'claude-sonnet'])('builderModel %p stops the run at its argument check', async (builderModel) => {
     await expect(dryRun({}, null, { builderModel })).rejects.toThrow('builderModel must be a Claude model');
   });
@@ -1044,9 +1048,9 @@ describe('build-feature Codex builder', () => {
     const models = Object.fromEntries([...run.calls, ...review.calls].map((c) => [c.label, c.opts.model]));
     expect(models).toMatchObject({ implement: 'haiku', 'fix-ci-1': 'haiku', 'fix-review-1': 'haiku', 'opus-review': 'opus', 'open-pr': 'sonnet' });
     for (const label of ['implement', 'fix-ci-1']) {
-      expect(run.calls.find((c) => c.label === label).prompt).toContain('codex exec -C <worktree> -s workspace-write --add-dir');
+      expect(run.calls.find((c) => c.label === label).prompt).toContain('codex exec -C <repo root> -s workspace-write -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json - < <scratch>/prompt.md');
     }
-    expect(review.calls.find((c) => c.label === 'fix-review-1').prompt).toContain('codex exec -C <worktree>');
+    expect(review.calls.find((c) => c.label === 'fix-review-1').prompt).toContain('codex exec -C <repo root>');
   });
 
   test('the Codex builder gets the step prompt a Claude builder gets', async () => {
@@ -1093,6 +1097,7 @@ describe('build-feature Codex builder', () => {
 
   test('a Codex family resolves to its newest listed model', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'codex-models-'));
+    try {
     writeFileSync(
       join(dir, 'models_cache.json'),
       JSON.stringify({
@@ -1116,6 +1121,14 @@ describe('build-feature Codex builder', () => {
       astra: 'gpt-6.2-astra',
       luna: '',
     });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a family with no listed model blocks the step with the Codex failure reason', async () => {
+    const run = await dryRun({}, null, { builderModel: 'luna' });
+    expect(run.calls.find((c) => c.label === 'implement').prompt).toContain('blockedReason "Codex builder failed: no Codex model in the luna family"');
   });
 });
 
