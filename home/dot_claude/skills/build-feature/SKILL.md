@@ -39,7 +39,7 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 | `prNumber` | number | none | An existing PR to push to and mark ready, in place of a new one. Pass it to each later run of a split job. |
 | `verifyCommands` | string[] | none | Shell commands that check the whole repo, such as a full build, for a change that crosses packages. The run gets each one green before its last commit. |
 | `review` | `'none'`, `'codex'` or `'opus'` | `'none'` | Who reviews the diff before the PR opens. See the next table. |
-| `builderModel` | `'haiku'`, `'sonnet'`, `'opus'` or `'fable'` | `'sonnet'` | The model that writes the code: the implement agent, the review fixer and the CI fixer. Pass another model only when the user names it. |
+| `builderModel` | a Claude model (`'haiku'`, `'sonnet'`, `'opus'` or `'fable'`), a Codex family (`'sol'`, `'astra'`, `'luna'` or `'terra'`) or a Codex model ID such as `'gpt-6.2-sol'` | `'sonnet'` | The model that writes the code: the implement agent, the review fixer and the CI fixer. See [Build with Codex](#build-with-codex). Pass another model only when the user names it. |
 | `resumeNotes` | string | none | Lines for a [resumed run](#resume-a-run), such as the fix you made. |
 | `resumeFrom` | `'implement'`, `'review'`, `'doc-check'`, `'open-pr'` or `'watch-ci'` | none | The first stage whose prompts get `resumeNotes`. Required with `resumeNotes`. |
 
@@ -50,6 +50,12 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 | `'opus'` | Gets an Opus review, and never calls Codex. |
 
 Pass `review: 'codex'` when the change needs a local review under the "Building and reviewing" rules in CLAUDE.md. Pass `'opus'` only when the user names that model.
+
+### Build with Codex
+
+Pass a Codex family to build with the newest Codex model in that family, as `~/.codex/models_cache.json` lists it. Pass a Codex model ID to pin one model. A haiku agent hands each builder step to `codex exec`, in the workspace-write sandbox of the worktree, with the main repo's `.git` folder writable so Codex can commit. Codex loads the repo's skills from `.agents/skills`, and your rules and approvals from `~/.codex`.
+
+When Codex fails or runs past 90 minutes, the run ends `blocked`, with a `reason` that starts "Codex builder failed:". It never falls back to a Claude builder. The run pairs no reviewer with the builder, so pass the `review` you want.
 
 The run's agents read each repo's own AGENTS.md and CLAUDE.md for its setup, such as the dependency install and the test services. When they can't find a step the repo needs, add it to that repo's AGENTS.md.
 

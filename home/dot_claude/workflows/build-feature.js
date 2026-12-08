@@ -1,14 +1,14 @@
 export const meta = {
   name: 'build-feature',
   description:
-    'Implement an agreed feature plan: the builder model (sonnet by default) builds on a worktree branch, Codex or Opus reviews the diff when asked, one fresh agent cold-reads the changed docs and one more fixes and deslops them, a PR opens once clean, haiku watches CI, with bounded fix loops at each gate; in a repo with a verify skill the builder verifies its own change as that skill says, and the run publishes the verify report once the PR is open',
+    'Implement an agreed feature plan: the builder model (sonnet by default, or a Codex model) builds on a worktree branch, Codex or Opus reviews the diff when asked, one fresh agent cold-reads the changed docs and one more fixes and deslops them, a PR opens once clean, haiku watches CI, with bounded fix loops at each gate; in a repo with a verify skill the builder verifies its own change as that skill says, and the run publishes the verify report once the PR is open',
   whenToUse:
-    'After a feature plan has been agreed interactively. Load the build-feature skill first; it documents the args. Pass args: { plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], review?: "none" | "codex" | "opus", builderModel?: "haiku" | "sonnet" | "opus" | "fable", resumeNotes?: string, resumeFrom?: "implement" | "review" | "doc-check" | "open-pr" | "watch-ci" }. A run cannot pause for conversation, so bake every decision into the plan. Returns the PR URL on success, or a failure report with the branch left in place.',
+    'After a feature plan has been agreed interactively. Load the build-feature skill first; it documents the args. Pass args: { plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], review?: "none" | "codex" | "opus", builderModel?: "haiku" | "sonnet" | "opus" | "fable" | "sol" | "astra" | "luna" | "terra" | "gpt-<version>-<family>", resumeNotes?: string, resumeFrom?: "implement" | "review" | "doc-check" | "open-pr" | "watch-ci" }. A run cannot pause for conversation, so bake every decision into the plan. Returns the PR URL on success, or a failure report with the branch left in place.',
   phases: [
     {
       title: 'Implement',
       detail:
-        'the builder model (sonnet unless builderModel names another) implements the plan in a worktree, and verifies the change as the repo\'s verify skill says when the repo has one',
+        'the builder model (sonnet unless builderModel names another; a Codex model runs through codex exec) implements the plan in a worktree, and verifies the change as the repo\'s verify skill says when the repo has one',
     },
     {
       title: 'Review',
@@ -49,7 +49,7 @@ const parsedArgs = typeof args === 'string' ? JSON.parse(args) : args;
 
 if (!parsedArgs || !parsedArgs.plan || !parsedArgs.branch) {
   throw new Error(
-    'build-feature requires args: { plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], review?: "none" | "codex" | "opus", builderModel?: "haiku" | "sonnet" | "opus" | "fable", resumeNotes?: string, resumeFrom?: string }',
+    'build-feature requires args: { plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], review?: "none" | "codex" | "opus", builderModel?: "haiku" | "sonnet" | "opus" | "fable" | "sol" | "astra" | "luna" | "terra" | "gpt-<version>-<family>", resumeNotes?: string, resumeFrom?: string }',
   );
 }
 
@@ -57,11 +57,18 @@ const { plan, branch, issue, prNumber, verifyCommands, resumeNotes, resumeFrom }
 const base = parsedArgs.base || 'main';
 const reviewer = parsedArgs.review || 'none';
 // The model that writes code: the implement agent, the review fixer and the CI fixer.
-const BUILDER_MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
+// A Claude model runs as a Claude agent. A Codex family runs the newest Codex model
+// of that family, and a Codex model ID pins one model.
+const CLAUDE_BUILDERS = ['haiku', 'sonnet', 'opus', 'fable'];
+const CODEX_FAMILIES = ['sol', 'astra', 'luna', 'terra'];
+const CODEX_MODEL_ID = /^gpt-\d+(\.\d+)*-[a-z]+$/;
 const builderModel = parsedArgs.builderModel === undefined ? 'sonnet' : parsedArgs.builderModel;
+const builderIsCodex = CODEX_FAMILIES.includes(builderModel) || CODEX_MODEL_ID.test(builderModel);
 
-if (!BUILDER_MODELS.includes(builderModel)) {
-  throw new Error(`build-feature: builderModel must be one of ${BUILDER_MODELS.join(', ')}, got ${JSON.stringify(builderModel)}`);
+if (!CLAUDE_BUILDERS.includes(builderModel) && !builderIsCodex) {
+  throw new Error(
+    `build-feature: builderModel must be a Claude model (${CLAUDE_BUILDERS.join(', ')}), a Codex family (${CODEX_FAMILIES.join(', ')}) or a Codex model ID such as gpt-6.2-sol, got ${JSON.stringify(builderModel)}`,
+  );
 }
 
 if (reviewer !== 'none' && reviewer !== 'codex' && reviewer !== 'opus') {
@@ -378,6 +385,81 @@ const CI_SCHEMA = {
   },
 };
 
+// A Codex build can run as long as a Claude one, and the Workflow tool shows it
+// as one waiting agent, so the cap only stops a hung run.
+const CODEX_BUILD_TIMEOUT_SECONDS = 5400;
+
+/**
+ * Codex's --output-schema runs in strict mode: every object lists all of its
+ * properties as required and sets additionalProperties to false. An optional
+ * property becomes nullable, and the wrapper deletes the nulls before it returns.
+ */
+function toCodexSchema(schema, optional = false) {
+  let out;
+  if (schema.type === 'object' || schema.properties) {
+    const props = schema.properties || {};
+    const required = new Set(schema.required || []);
+    out = {
+      type: 'object',
+      additionalProperties: false,
+      required: Object.keys(props),
+      properties: Object.fromEntries(Object.entries(props).map(([key, value]) => [key, toCodexSchema(value, !required.has(key))])),
+    };
+    if (schema.description) out.description = schema.description;
+  } else if (schema.type === 'array') {
+    out = { ...schema, items: toCodexSchema(schema.items) };
+  } else {
+    out = { ...schema };
+  }
+  if (!optional) return out;
+  if (out.enum) return { ...out, enum: [...out.enum, null] };
+  if (out.type === 'object') return { anyOf: [out, { type: 'null' }] };
+  return { ...out, type: [out.type, 'null'] };
+}
+
+/** Prints the newest listed Codex model of a family, such as gpt-6.2-sol for sol, or nothing. */
+function codexModelCommand(family) {
+  return `jq -r --arg family '${family}' '[.models[] | select(.visibility == "list" and (.slug | test("^gpt-[0-9.]+-" + $family + "$"))) | {slug, version: (.slug | capture("^gpt-(?<v>[0-9.]+)-").v | split(".") | map(tonumber))}] | sort_by(.version) | last | .slug // empty' ~/.codex/models_cache.json`;
+}
+
+/**
+ * The prompt for the haiku agent that hands one builder step to Codex. It runs
+ * Codex in the worktree's sandbox, with the main repo's git folder writable so
+ * Codex can commit, and returns Codex's reply as the step's result.
+ */
+function codexBuilderPrompt(prompt, schema) {
+  const model = CODEX_FAMILIES.includes(builderModel) ? `the model that \`${codexModelCommand(builderModel)}\` prints` : `\`${builderModel}\``;
+  return `Hand one step of a feature build to Codex, and return Codex's reply. Do not do the step yourself, read the code, or change any file in the worktree.
+
+1. From the repo root, run \`git fetch origin\`. When ${worktree} does not exist, create it with \`git worktree add ${worktree} -b ${branch} origin/${base}\`, or with \`git worktree add ${worktree} ${branch}\` when the branch already exists.
+2. Make a scratch folder outside the repo with \`mktemp -d\`. Write the step's prompt, the text between the PROMPT markers below, to \`prompt.md\` in it, byte for byte. Write the schema, the JSON between the SCHEMA markers, to \`schema.json\` in it.
+3. Use ${model} as the Codex model. When it is empty, return status=blocked with blockedReason "no Codex model in the ${builderModel} family" and stop.
+4. From the repo root, run this command in the background, and wait for it to exit. Put in the absolute worktree path, the scratch folder and the model:
+
+   \`timeout ${CODEX_BUILD_TIMEOUT_SECONDS} codex exec -C <worktree> -s workspace-write --add-dir "$(git -C <worktree> rev-parse --path-format=absolute --git-common-dir)" -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json "$(cat <scratch>/prompt.md)" < /dev/null > <scratch>/codex.log 2>&1\`
+
+5. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves \`reply.json\` empty or not valid JSON, return status=blocked with a blockedReason that starts "Codex builder failed:" and gives the exit code and the last error line of \`codex.log\`, with summary "Codex did not finish the step" and every other required field empty.
+6. Otherwise run \`jq 'del(..|nulls)' <scratch>/reply.json\`, and return that JSON as your result, unchanged.
+
+PROMPT
+${prompt}
+PROMPT
+
+SCHEMA
+${JSON.stringify(toCodexSchema(schema))}
+SCHEMA`;
+}
+
+/**
+ * Runs one builder step: the implement agent, the review fixer or the CI
+ * fixer. A Claude builder runs as the agent; a Codex builder runs through a
+ * haiku agent that calls Codex, under the same label and schema.
+ */
+function runBuilder(prompt, opts) {
+  if (!builderIsCodex) return agent(prompt, { ...opts, model: builderModel });
+  return agent(codexBuilderPrompt(prompt, opts.schema), { ...opts, model: 'haiku' });
+}
+
 /**
  * How a fixer handles review findings, in the same words as the delivery
  * brief, so a finding's whole class lands in one round.
@@ -493,9 +575,8 @@ async function runReviewGate() {
   let blocking = review.findings.filter((f) => f.severity === 'blocking');
   for (let round = 1; blocking.length > 0 && round <= MAX_FIX_ROUNDS; round++) {
     log(`Review round ${round}: ${blocking.length} blocking finding(s), dispatching fixer`);
-    const fix = await agent(buildReviewFixPrompt(blocking), {
+    const fix = await runBuilder(buildReviewFixPrompt(blocking), {
       label: `fix-review-${round}`,
-      model: builderModel,
       schema: FIX_SCHEMA,
       phase: 'Review',
     });
@@ -812,7 +893,7 @@ const repoChecks =
   verifyCommands && verifyCommands.length > 0
     ? `\nThe affected-scope gates miss cross-cutting breakage. Before your final commit, additionally run each of these from the worktree and get it green:\n${verifyCommands.map((c) => `- \`${c}\``).join('\n')}\n`
     : '';
-const impl = await agent(
+const impl = await runBuilder(
   `You are implementing a feature that has already been planned and agreed. Follow the plan; do not redesign it. If the plan is wrong in a way you cannot resolve locally, stop and return status=blocked with the reason rather than improvising a different design.
 ${REPO_RULES}
 Setup: from the repo root, fetch origin and create the worktree if it does not exist (\`git worktree add ${worktree} -b ${branch} origin/${base}\`; if the branch or worktree already exists, reuse it), then set it up as the repo's docs say.
@@ -828,7 +909,7 @@ ${repoChecks}
 When the repo has a verify skill (${HAS_VERIFY_SKILL}), load it, and before your final commit verify the change as that skill says: drive what the change touches in the running app, record the verdict, and update the feature file when the change adds or changes behaviour. Stop the app when you are done, as the skill says. Do not publish the report: that needs an open PR, and a later stage does it. Return in verified one or two sentences on what you verified, or why you could not. When the repo has no verify skill, skip this paragraph.
 
 Do not push and do not open a PR; later stages handle that.${notes()}`,
-  { label: 'implement', model: builderModel, schema: IMPLEMENT_SCHEMA },
+  { label: 'implement', schema: IMPLEMENT_SCHEMA },
 );
 
 if (!impl)
@@ -1174,7 +1255,7 @@ When all checks have completed: if everything passed, return conclusion=green wi
   log(
     `CI red (${ci.failures.map((f) => f.check).join(', ')}), dispatching fixer (round ${round + 1})`,
   );
-  const fix = await agent(
+  const fix = await runBuilder(
     `CI is failing on PR #${pr.number} in ${prRepo} (branch ${branch}, worktree at ${worktree}). Pass \`-R ${prRepo}\` to every \`gh\` command, such as \`gh run view <run-id> -R ${prRepo} --log-failed\`: your shell may start in another repo's folder. Diagnose and fix these failures — reproduce locally where possible before changing code, and fix causes, not symptoms:
 ${REPO_RULES}
 ${JSON.stringify(ci.failures, null, 2)}
@@ -1189,7 +1270,6 @@ ${docRuleLine}
 Return docFilesChanged for your commits: list only the files that still exist after them, and never one you deleted. Return each doc or skill file your commits deleted in docFilesDeleted.${notes()}`,
     {
       label: `fix-ci-${round + 1}`,
-      model: builderModel,
       schema: CI_FIX_SCHEMA,
       phase: 'Watch CI',
     },
