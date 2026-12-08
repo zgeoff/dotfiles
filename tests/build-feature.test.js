@@ -36,6 +36,7 @@ const plainScan = {
   rulesFiles: ['/skills/docs-writing/SKILL.md', '/skills/skill-writing/SKILL.md'],
   checkLines: true,
   verifySkill: '',
+  hasVision: true,
 };
 const docScan = { ...plainScan, docFiles: [quotaDoc] };
 const verifyScan = { ...plainScan, verifySkill: '/repo/.agents/skills/verify/SKILL.md' };
@@ -628,5 +629,52 @@ describe('build-feature resume', () => {
       (await dryRun({ ci: [red('lint'), green], stubs: { 'fix-ci': null } })).result,
     ];
     expect(results.map((r) => stages.has(r.stage))).toEqual([true, true, true, true, true]);
+  });
+});
+
+describe('build-feature vision', () => {
+  const visionRule = 'the `## Vision` section of AGENTS.md as it stands on origin/main';
+
+  test('the implement agent reads the vision and stops on a plan that conflicts with it', async () => {
+    const run = await dryRun();
+    expect(run.prompt('implement')).toContain(visionRule);
+    expect(run.prompt('implement')).toContain('When the plan conflicts with the repo\'s vision, return status=blocked with the conflict');
+  });
+
+  test('the review prompt pastes the vision at the top of the rules, and asks for findings against it', async () => {
+    const rules = (await dryRun()).prompt('review-prompt').split('`<rules>`')[1];
+    expect(rules.indexOf(visionRule)).toBeLessThan(rules.indexOf("engineering-principles' SKILL.md"));
+    expect(rules).toContain('Raise a finding wherever the change works against this vision.');
+    expect(rules).toContain('The repo has no vision section.');
+  });
+
+  test('the review fixer weighs each finding against the vision, and answers a fix that cuts across it', async () => {
+    const fix = (await dryRun({ findings: [refundRisk] })).prompt('fix-review');
+    expect(fix).toContain(visionRule);
+    expect(fix).toContain('Weigh each finding against the repo\'s vision too');
+    expect(fix).toContain('answer it with the conflict');
+  });
+
+  test('the CI fixer reads the vision and stops on a fix that works against it', async () => {
+    const fix = (await dryRun({ ci: [red('lint'), green] })).prompt('fix-ci-1');
+    expect(fix).toContain(visionRule);
+    expect(fix).toContain('would work against the repo\'s vision, push nothing for it: return status=blocked');
+  });
+
+  test('a Codex builder gets the same vision rule', async () => {
+    const run = await dryRun({ args: { builderModel: 'sol' } });
+    expect(run.prompt('implement')).toContain(visionRule);
+  });
+
+  test('the scout decides whether the repo has a vision by the same rule', async () => {
+    const scout = (await dryRun()).prompt('scan-repo');
+    expect(scout).toContain(`hasVision=true when the repo has a vision, by this rule: ${visionRule}`);
+  });
+
+  test('a repo with no vision gets a note in the PR description', async () => {
+    const noNote = (await dryRun()).prompt('open-pr');
+    expect(noNote).not.toContain('No vision section');
+    const withNote = (await dryRun({ scan: { ...plainScan, hasVision: false } })).prompt('open-pr');
+    expect(withNote).toContain('"No vision section: AGENTS.md on main has none, so no stage checked the change against a vision."');
   });
 });

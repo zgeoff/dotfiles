@@ -54,6 +54,7 @@ Pass a Claude model, a model family the `codex` CLI runs, or a `codex` model ID 
 
 ## What the run does
 
+- **Vision.** Every builder reads the `## Vision` section of AGENTS.md on the base branch, builds within it, and returns `blocked` when the plan or a CI fix conflicts with it. The reviewer raises a finding where the change works against the vision, and the fixer answers a finding whose fix would cut across it. When AGENTS.md has no vision section, the PR description says so.
 - **Review.** The review model answers second-opinion's code-review template, filled with the repo's rules, the engineering principles and the plan's accepted risks. The builder model fixes each defect it reproduces, accepts each risk that passes the risk test, and cuts or answers anything unneeded. The review model re-checks the fix diff once.
 - **Doc check.** A fresh reader cold-reads each group of up to 20 changed docs, and one more agent fixes what it found, deslops and commits. That is the PR's one cold read: the CI fixer deslops its own doc lines and gets no second read. The run takes the Deslop and Cold read hashes from `git log` after each push.
 - **Verify.** In a repo with a verify skill, the builder verifies its change, and the run publishes the report once the PR is open.

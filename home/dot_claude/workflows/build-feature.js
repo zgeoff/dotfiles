@@ -118,10 +118,17 @@ function stop(status, stage, reason, more = {}) {
 
 const HOOK_RULE = `Never bypass git hooks: no --no-verify, and no edit to a hook file. When a hook fails, fix the cause and commit again.`;
 
+/**
+ * Where the repo's vision lives. Every stage finds it by this one rule. It is
+ * read from the base branch, so a change can't rewrite the vision it is held to.
+ */
+const VISION_SOURCE = `the \`## Vision\` section of AGENTS.md as it stands on origin/${base} (\`git -C ${worktree} show origin/${base}:AGENTS.md\`), from that heading to the next \`## \` heading. When origin/${base} has no AGENTS.md, or it has no such section, the repo has no vision`;
+
 /** The ground rules for an agent that changes code. Repo setup comes from the repo's own AGENTS.md and CLAUDE.md. */
 const REPO_RULES = `
 Ground rules for working in this repo:
 - Read AGENTS.md at the repo root, and the agent docs it points to, before you change code, and load the skills it names for this kind of work. Its rules are binding.
+- Read the repo's vision before you start: ${VISION_SOURCE}. Build within it.
 - Set the worktree up as the repo's docs say: install its dependencies inside the worktree, and start the services its tests need.
 - ${HOOK_RULE}
 `;
@@ -260,7 +267,7 @@ const DOC_FILE = {
 
 const SCAN_SCHEMA = {
   type: 'object',
-  required: ['worktreePath', 'docRule', 'docFiles', 'deletedDocFiles', 'deslopSkillDir', 'coldReadSkillDir', 'rulesFiles', 'checkLines', 'verifySkill'],
+  required: ['worktreePath', 'docRule', 'docFiles', 'deletedDocFiles', 'deslopSkillDir', 'coldReadSkillDir', 'rulesFiles', 'checkLines', 'verifySkill', 'hasVision'],
   properties: {
     worktreePath: { type: 'string', description: 'Absolute path of the worktree' },
     docRule: {
@@ -274,6 +281,7 @@ const SCAN_SCHEMA = {
     rulesFiles: { type: 'array', items: { type: 'string' }, description: 'Absolute path of each rules file a cold reader gets' },
     checkLines: { type: 'boolean', description: 'True when the PR template has the Deslop and Cold read lines' },
     verifySkill: { type: 'string', description: 'Absolute path of the repo verify SKILL.md; empty when the repo has no verify skill' },
+    hasVision: { type: 'boolean', description: 'True when AGENTS.md on the base branch has a "## Vision" section' },
   },
 };
 
@@ -507,7 +515,7 @@ function reviewPrepPrompt(tests) {
    - \`<purpose>\`: one to three sentences on what the change is for, from the plan in ${planFile}, then "The whole plan is in \`.build-feature/plan.md\`." Never paste the plan.
    - \`<diff command>\`: \`git diff origin/${base}...HEAD\`.
    - \`<acceptance>\`: "Each item of the plan in \`.build-feature/plan.md\`, built as written."
-   - \`<rules>\`: paste in full the rules from the repo's AGENTS.md and the skills it names that bear on the files the diff touches; then engineering-principles' SKILL.md in full. When the diff changes files that a skill governs, such as feature maps under a verify skill, or changes a skill's own files, paste that skill as it stands on origin/${base} too: it holds rules the change must keep. Add this line: "The published verify report is not in the diff, so raise no finding about it."
+   - \`<rules>\`: start with the repo's vision, ${VISION_SOURCE}. Paste the section in full, then add this line: "Raise a finding wherever the change works against this vision." When the repo has no vision, write "The repo has no vision section." instead. Then paste in full the rules from the repo's AGENTS.md and the skills it names that bear on the files the diff touches; then engineering-principles' SKILL.md in full. When the diff changes files that a skill governs, such as feature maps under a verify skill, or changes a skill's own files, paste that skill as it stands on origin/${base} too: it holds rules the change must keep. Add this line: "The published verify report is not in the diff, so raise no finding about it."
    - \`<accepted>\`: the plan's "Accepted risks" section, and the accepted risks of each design doc or decision record the plan names, pasted in full. Write "none" only when none of them lists any.
    - \`<test output>\`: the text below the TESTS marker.
 3. Return the prompt file's absolute path, the short hash of the worktree's HEAD, and the two skill folders.${notes()}
@@ -576,6 +584,8 @@ Act on each finding as "Act on the findings" in ${prep.secondOpinionDir}/referen
 - A risk: run the risk test. Accept a risk that the person it reaches would notice and could put right: change no code for it. Prevent one that reaches someone unnoticed, or can't be undone, and add a test that fails without the fix. A risk the plan or its design accepts stays accepted, unless the change alters whom it reaches or whether they would notice.
 - Something unneeded: cut it, or answer the finding with why the plan needs it.
 
+Weigh each finding against the repo's vision too. When the fix it asks for would work against the vision, build nothing for it: answer it with the conflict, quoting the vision's line.
+
 Put an exact check, such as a count, a payload or an order, in a test, never in a feature file, a skill or a verify helper: an agent reads those, and nothing runs them as tests.
 
 For each fix, search the whole diff (\`git -C ${worktree} diff origin/${base}...HEAD\`) for other breaks of the same rule, and fix them too. Change nothing the findings don't reach. ${RECHECK_RULE} Do not publish the verify report: a later stage does that.
@@ -642,7 +652,8 @@ const scanPrompt = `Scout the feature branch in the worktree at ${worktree} for 
 3. Find the deslop and cold-read skills: the folder holding each one's SKILL.md, from the worktree's \`.agents/skills/\` or \`.claude/skills/\` first, else from where your agent loads skills, such as \`~/.claude/skills/\`. Return absolute paths, with symlinks resolved, or an empty string when a skill is missing. Return the rules files that the cold-read skill's "Run it" step 2 names for these files, as absolute paths.
 4. Return checkLines=true when the repo's PR template (such as \`.github/PULL_REQUEST_TEMPLATE.md\`) holds the lines \`- [x] Deslop (<sha>)\` and \`- [x] Cold read (<sha>)\`, in its text or its comments.
 5. Find the repo's verify skill: ${HAS_VERIFY_SKILL}. Return the absolute path of its SKILL.md, or an empty string when the repo has none.
-6. Return the absolute path of the worktree.`;
+6. Return hasVision=true when the repo has a vision, by this rule: ${VISION_SOURCE}.
+7. Return the absolute path of the worktree.`;
 
 /** The cold-read skill's reader prompt, word for word, so the reader stays blind: no plan, no notes. */
 function coldReaderPrompt(scan, files) {
@@ -748,7 +759,7 @@ const repoChecks =
     ? `\nBefore your final commit, also run each of these from the worktree and get it green, because the affected-scope checks miss breakage across packages:\n${verifyCommands.map((c) => `- \`${c}\``).join('\n')}\n`
     : '';
 const impl = await runBuilder(
-  `Build a feature that has already been planned and agreed. Follow the plan; do not redesign it. When the plan is wrong in a way you can't resolve locally, stop and return status=blocked with the reason, rather than improvising another design.
+  `Build a feature that has already been planned and agreed. Follow the plan; do not redesign it. When the plan is wrong in a way you can't resolve locally, stop and return status=blocked with the reason, rather than improvising another design. When the plan conflicts with the repo's vision, return status=blocked with the conflict, quoting the plan's line and the vision's, rather than build it.
 ${REPO_RULES}
 Set up: from the repo root, fetch origin and create the worktree when it does not exist (\`git worktree add ${worktree} -b ${branch} origin/${base}\`; when the branch or worktree already exists, reuse it), then set it up as the repo's docs say.
 
@@ -811,6 +822,9 @@ const reviewSpec =
   outcome.acceptedRisks.length + outcome.answeredFindings.length > 0
     ? `\n\nUnder Description, after the summary, list each review finding the run accepted or answered without a change, each in one line with whom it reaches or why it stands:\n${JSON.stringify({ accepted: outcome.acceptedRisks, answered: outcome.answeredFindings }, null, 2)}`
     : '';
+const visionSpec = scan.hasVision
+  ? ''
+  : `\n\nUnder Description, after the summary, add the line "No vision section: AGENTS.md on ${base} has none, so no stage checked the change against a vision."`;
 const pr = await agent(
   `Publish the feature branch in the worktree at ${worktree} as a PR against ${base}. Run each \`gh\` command from inside the worktree (\`cd ${worktree} && gh ...\`), so gh resolves the worktree's repo and not the folder your shell starts in.
 
@@ -826,7 +840,7 @@ Write the PR body from the repo's PR template and the branch's final diff (\`git
 
 ${checksSpec}
 
-${verifySpec}${reviewSpec}
+${verifySpec}${reviewSpec}${visionSpec}
 
 For orientation only, the builder summarized the work as: ${impl.summary}${notes()}`,
   { label: prNumber ? 'ready-pr' : 'open-pr', model: 'sonnet', schema: PR_SCHEMA, phase: 'Open PR' },
@@ -917,7 +931,7 @@ ${JSON.stringify(ci.failures, null, 2)}
 
 When a failure's check is "merge-conflict", the branch has fallen behind ${base}: run \`git -C ${worktree} fetch origin\`, rebase onto origin/${base}, resolve conflicts faithfully to both sides' intent, reinstall dependencies in the worktree when their manifests changed, and push with \`--force-with-lease\`, which is allowed for this case only. Return resolvedConflicts=true when you resolved conflicts by hand.
 
-For every other failure, commit the fixes and push to the branch without force.${verifyRules}${docRules}${notes()}`,
+For every other failure, commit the fixes and push to the branch without force. When the only fix you find would work against the repo's vision, push nothing for it: return status=blocked with the conflict, quoting the vision's line.${verifyRules}${docRules}${notes()}`,
     { label: `fix-ci-${fixes + 1}`, schema: CI_FIX_SCHEMA, phase: 'Watch CI' },
   );
   if (!fix) return stop('failed', 'watch-ci', 'the CI fixer died or was skipped', { pr: pr.url, failures: ci.failures });
