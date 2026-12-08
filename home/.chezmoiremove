@@ -7,3 +7,4 @@
 .local/bin/wtpick
 .local/bin/wtrm
 .zfuncs/_wtnb
+.claude/skills/build-feature/references/codex-builder.md
