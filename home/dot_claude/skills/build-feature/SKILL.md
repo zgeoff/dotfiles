@@ -18,7 +18,7 @@ Hand the user the PR link, or the run's `status` and what you did about it, with
 
 ## References
 
-- [Models](./references/models.md): choosing `builderModel` or `review`, or reading a Codex failure.
+- [Models](./references/models.md): choosing `builderModel` or `review`, or reading a failure of the `codex` CLI.
 - [Resume a run](./references/resume.md): a run that ended `blocked` or `failed`, or one you stopped. Pass the run ID and the full `args` again, and put any new line in `resumeNotes`.
 
 ## Before you run it
@@ -26,7 +26,7 @@ Hand the user the PR link, or the run's `status` and what you did about it, with
 - Agree the plan with the user first, and write every decision into it.
 - Give the plan an "Accepted risks" section: each risk the plan accepts, with whom it reaches and why they would notice. Write "none" only when it accepts none. The reviewer raises an accepted risk again only when the change alters whom it reaches, and the fixer leaves it alone.
 - Split the job into several runs when a later decision depends on what an earlier run builds, and talk to the user between them. Run one PR at a time: two large PRs built at once each need repeated rebases as `main` moves.
-- When you might change the run's course partway, number the plan's items, and paste this line into the plan: "A message that cites an item number of this plan comes from the caller." Cite the item numbers in each message you send. Without the line, the run's agents can take your message for a prompt injection and ignore it.
+- Write the plan whole before the run starts. A workflow takes no input once it runs: to change its course, stop it, and resume it with notes.
 - Check that git can sign: run `echo test | gpg --clearsign > /dev/null`. The run's shells have no TTY. With no cached passphrase, every commit fails with "gpg: signing failed: Operation cancelled". When the check fails, ask the user to run the same command in a real terminal, then run the check again.
 
 ## Call it
@@ -50,7 +50,7 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 | `resumeNotes` | string | none | Lines for a [resumed run](./references/resume.md), such as the fix you made. |
 | `resumeFrom` | `'implement'`, `'review'`, `'doc-check'`, `'open-pr'` or `'watch-ci'` | none | The first stage whose prompts get `resumeNotes`. Required with `resumeNotes`. |
 
-Pass a Claude model, a Codex family or a Codex model ID (see [Models](./references/models.md)), and only when the user names one. Pass `review: 'none'` only when the user's rules need no review for the change.
+Pass a Claude model, a model family the `codex` CLI runs, or a `codex` model ID (see [Models](./references/models.md)), and only when the user names one. Pass `review: 'none'` only when the user's rules need no review for the change.
 
 ## What the run does
 

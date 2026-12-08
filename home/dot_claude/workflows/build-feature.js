@@ -31,7 +31,7 @@ export const meta = {
 const CLAUDE_MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
 // A Codex family means the newest listed Codex model of that family.
 const CODEX_FAMILIES = ['sol', 'astra', 'luna', 'terra'];
-const CODEX_MODEL_ID = /^gpt-\d+(\.\d+)*-[a-z]+$/;
+const CODEX_MODEL_ID = /^gpt-\d+(\.\d+)*(-[a-z]+)+$/;
 // When a reviewer fails, the review moves to the other family's default.
 const FALLBACK_REVIEWER = { claude: 'sol', codex: 'opus' };
 // The stages a resume can start its notes from, in the order the run reaches them.
@@ -46,7 +46,7 @@ const DOC_GROUP_SIZE = 20;
 // The subject of each doc-check commit. The Cold read line names the parent of the first one.
 const COLD_READ_SUBJECT = 'docs: fix what the cold read found and deslop the changed docs';
 
-const MODEL_RULE = `a Claude model (${CLAUDE_MODELS.join(', ')}), a Codex family (${CODEX_FAMILIES.join(', ')}) or a Codex model ID such as gpt-6.2-sol`;
+const MODEL_RULE = `a Claude model (${CLAUDE_MODELS.join(', ')}), a model family the codex CLI runs (${CODEX_FAMILIES.join(', ')}) or a codex CLI model ID such as gpt-6.2-sol`;
 const ARGS_USAGE = `{ plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], builderModel?: model, review?: model | "none", resumeNotes?: string, resumeFrom?: ${STAGES.map((s) => `"${s}"`).join(' | ')} }, where a model is ${MODEL_RULE}`;
 
 const parsedArgs = typeof args === 'string' ? JSON.parse(args) : args;
@@ -280,7 +280,7 @@ const SCAN_SCHEMA = {
 const REPORT_SCHEMA = {
   type: 'object',
   required: ['report'],
-  properties: { report: { type: 'string', description: 'Your whole report, as cold-reader.md asks for it' } },
+  properties: { report: { type: 'string', minLength: 1, description: 'Your whole report, as cold-reader.md asks for it' } },
 };
 
 const ANSWERS_SCHEMA = {
@@ -354,7 +354,7 @@ const CI_SCHEMA = {
   type: 'object',
   required: ['conclusion', 'failures'],
   properties: {
-    conclusion: { enum: ['green', 'red'] },
+    conclusion: { enum: ['green', 'red', 'no-checks'], description: 'no-checks: the repo has workflows, but none started for the PR' },
     failures: {
       type: 'array',
       items: {
@@ -468,7 +468,7 @@ async function runReviewer(model, promptFile, soDir, schema, label) {
   if (familyOf(model) === 'claude') {
     const reply = await agent(
       `Read ${promptFile} and do what it asks: it is your whole task. Run each command from the worktree at ${worktree}. Read only, and change no file. Return what it asks you to report, in the fields of your result.${notes()}`,
-      { label, model, schema, phase: 'Review' },
+      { label, model, effort: 'medium', schema, phase: 'Review' },
     );
     return reply ? { ran: true, model, reply } : { ran: false, model, reason: 'the reviewer agent died or was skipped' };
   }
@@ -486,15 +486,15 @@ async function runReviewer(model, promptFile, soDir, schema, label) {
   return { ran: true, model: run.model || model, reply: run };
 }
 
-/** Runs the reviewer, then the other family's default when it fails. */
-async function runReviewerWithFallback(promptFile, soDir, schema, label) {
-  const first = await runReviewer(reviewer, promptFile, soDir, schema, label);
+/** Runs a reviewer model, then the other family's default when it fails. */
+async function runReviewerWithFallback(model, promptFile, soDir, schema, label) {
+  const first = await runReviewer(model, promptFile, soDir, schema, label);
   if (first.ran) return first;
-  const fallback = FALLBACK_REVIEWER[familyOf(reviewer)];
-  log(`${label}: ${reviewer} did not run (${first.reason}); falling back to ${fallback}`);
+  const fallback = FALLBACK_REVIEWER[familyOf(model)];
+  log(`${label}: ${model} did not run (${first.reason}); falling back to ${fallback}`);
   const second = await runReviewer(fallback, promptFile, soDir, schema, `${label}-fallback`);
   if (second.ran) return second;
-  return { ran: false, reason: `${reviewer}: ${first.reason}; ${fallback}: ${second.reason}` };
+  return { ran: false, reason: `${model}: ${first.reason}; ${fallback}: ${second.reason}` };
 }
 
 /** The review prompt: second-opinion's code-review template, filled from the run. */
@@ -525,7 +525,7 @@ async function runReview(tests) {
   if (!prep) return { stop: stop('failed', 'review', 'the agent that writes the review prompt died or was skipped') };
   if (prep.blockedReason) return { stop: stop('blocked', 'review', prep.blockedReason) };
 
-  const review = await runReviewerWithFallback(prep.promptFile, prep.secondOpinionDir, REVIEW_SCHEMA, 'review');
+  const review = await runReviewerWithFallback(reviewer, prep.promptFile, prep.secondOpinionDir, REVIEW_SCHEMA, 'review');
   if (!review.ran) return { stop: stop('blocked', 'review', `no reviewer ran: ${review.reason}`) };
   outcome.reviewedBy.push(review.model);
   const findings = review.reply.findings.map((finding, i) => ({ number: i + 1, ...finding }));
@@ -536,14 +536,21 @@ async function runReview(tests) {
   if (!fix) return { stop: stop('failed', 'review', 'the review fixer died or was skipped', { outstandingFindings: findings }) };
   if (fix.status === 'blocked') return { stop: stop('blocked', 'review', fix.blockedReason, { outstandingFindings: findings }) };
 
-  const recheckPrep = await agent(recheckPrepPrompt(findings, fix.outcomes, prep), {
+  const withOutcome = (action) =>
+    fix.outcomes
+      .filter((o) => o.action === action)
+      .map((o) => ({ finding: findings.find((f) => f.number === o.number), detail: o.detail }));
+  outcome.acceptedRisks = withOutcome('accepted');
+  outcome.answeredFindings = withOutcome('answered');
+
+  const recheckPrep = await agent(recheckPrepPrompt(findings, fix, prep), {
     label: 'recheck-prompt',
     model: 'haiku',
     schema: { type: 'object', required: ['promptFile'], properties: { promptFile: { type: 'string' } } },
     phase: 'Review',
   });
   if (!recheckPrep) return { stop: stop('failed', 'review', 'the agent that writes the re-check prompt died or was skipped', { outstandingFindings: findings }) };
-  const recheck = await runReviewerWithFallback(recheckPrep.promptFile, prep.secondOpinionDir, RECHECK_SCHEMA, 'recheck');
+  const recheck = await runReviewerWithFallback(review.model, recheckPrep.promptFile, prep.secondOpinionDir, RECHECK_SCHEMA, 'recheck');
   if (!recheck.ran) return { stop: stop('blocked', 'review', `no reviewer re-checked the fixes: ${recheck.reason}`, { outstandingFindings: findings }) };
   if (!outcome.reviewedBy.includes(recheck.model)) outcome.reviewedBy.push(recheck.model);
 
@@ -551,12 +558,6 @@ async function runReview(tests) {
   const open = findings
     .filter((f) => states.get(f.number)?.state !== 'closed')
     .map((f) => ({ ...f, recheck: states.get(f.number) || { number: f.number, state: 'open', detail: 'the re-check did not report on it' } }));
-  const withOutcome = (action) =>
-    fix.outcomes
-      .filter((o) => o.action === action)
-      .map((o) => ({ finding: findings.find((f) => f.number === o.number), detail: o.detail }));
-  outcome.acceptedRisks = withOutcome('accepted');
-  outcome.answeredFindings = withOutcome('answered');
   if (open.length > 0) {
     return { stop: stop('review-blocked', 'review', `${open.length} finding(s) still open after the re-check`, { outstandingFindings: open }) };
   }
@@ -584,7 +585,7 @@ ${DOC_CHECK_LATER}
 Commit the fixes. Do not push. Return, for each finding by its number, what you did: fixed, accepted or answered, with the detail the schema asks for.${notes()}`;
 }
 
-function recheckPrepPrompt(findings, outcomes, prep) {
+function recheckPrepPrompt(findings, fix, prep) {
   return `Write a re-check prompt. Change no file outside ${runDir}/.
 
 Copy the template in ${prep.secondOpinionDir}/references/recheck.md to ${runDir}/recheck-prompt.md, and fill in each placeholder as that file says. Keep every other word of the template.
@@ -596,8 +597,8 @@ Copy the template in ${prep.secondOpinionDir}/references/recheck.md to ${runDir}
 The findings:
 ${JSON.stringify(findings, null, 2)}
 
-What the fixer did:
-${JSON.stringify(outcomes, null, 2)}
+What the fixer did, in its words: ${fix.summary}
+${JSON.stringify(fix.outcomes, null, 2)}
 
 Return the prompt file's absolute path.${notes()}`;
 }
@@ -886,22 +887,24 @@ const verifyRules = scan.verifySkill
 
 The repo has a verify skill at ${scan.verifySkill}. ${RECHECK_RULE} After your push, publish the verify report again as the skill says. When a failing check comes from the repo's verify setup, read the skill, verify what the check names, and publish the report as the skill says; push nothing unless code changed. Return verifyPublish for your last publish.`
   : '';
-const docRules = scan.deslopSkillDir
-  ? `
-
-When your commits change a doc or skill file (the doc rule: ${scan.docRule}), deslop only the lines you changed, yourself, as "Text you wrote" in ${scan.deslopSkillDir}/SKILL.md says, before you commit them. Run no cold read: the PR had its one cold read. Return docsChanged=true when your commits change or delete a doc or skill file.`
+const deslopRule = scan.deslopSkillDir
+  ? ` Deslop only the lines you changed in them, yourself, as "Text you wrote" in ${scan.deslopSkillDir}/SKILL.md says, before you commit them.`
   : '';
+const docRules = `
+
+The doc rule decides which files count as doc or skill files: ${scan.docRule}. When your commits change one, run no cold read: the PR had its one cold read.${deslopRule} Return docsChanged=true when your commits change or delete a doc or skill file.`;
 for (let fixes = 0; ; fixes++) {
   const ci = await agent(
     `Watch CI for PR #${pr.number} in ${prRepo} until every check completes. Pass \`-R ${prRepo}\` to every \`gh\` command: your shell may start in another repo's folder.
 
 1. Run \`gh pr checks ${pr.number} -R ${prRepo} --watch --interval 60\`, with a 600000 ms timeout on the command. When it times out with checks still pending, run it again, until it exits on its own.
-2. When it reports no checks at all: when \`${worktree}/.github/workflows\` holds no workflow file, the repo has no CI, so return conclusion=green. Otherwise run \`gh pr view ${pr.number} -R ${prRepo} --json mergeable\`. When it is CONFLICTING, return conclusion=red with one failure whose check is "merge-conflict". Otherwise the checks haven't started: wait for them with \`for i in $(seq 20); do gh pr checks ${pr.number} -R ${prRepo} > /dev/null 2>&1 && break; sleep 30; done\`, then go back to step 1.
+2. When it reports no checks at all: when \`${worktree}/.github/workflows\` holds no workflow file, the repo has no CI, so return conclusion=green. Otherwise run \`gh pr view ${pr.number} -R ${prRepo} --json mergeable\`. When it is CONFLICTING, return conclusion=red with one failure whose check is "merge-conflict". Otherwise the checks haven't started: wait for them with \`for i in $(seq 20); do gh pr checks ${pr.number} -R ${prRepo} > /dev/null 2>&1 && break; sleep 30; done\`, then go back to step 1. When the loop ends with still no checks, return conclusion=no-checks.
 3. When every check has completed and passed, return conclusion=green with no failures. When any failed, read its log (\`gh run view <run-id> -R ${prRepo} --log-failed\`, with the run IDs from \`gh run list -R ${prRepo} --branch ${branch}\`), and return one failure per failing check, with the decisive log lines. Fix nothing.${notes()}`,
     { label: `watch-ci-${fixes + 1}`, model: 'haiku', effort: 'low', schema: CI_SCHEMA, phase: 'Watch CI' },
   );
   if (!ci) return stop('failed', 'watch-ci', 'the CI watcher died or was skipped', { pr: pr.url });
   if (ci.conclusion === 'green') break;
+  if (ci.conclusion === 'no-checks') return stop('blocked', 'watch-ci', 'no CI check started for the PR within 10 minutes', { pr: pr.url });
   if (fixes >= MAX_CI_FIXES) {
     return stop('ci-failed', 'watch-ci', `CI still red after ${MAX_CI_FIXES} fixes`, { pr: pr.url, failures: ci.failures });
   }
@@ -919,12 +922,13 @@ For every other failure, commit the fixes and push to the branch without force.$
   );
   if (!fix) return stop('failed', 'watch-ci', 'the CI fixer died or was skipped', { pr: pr.url, failures: ci.failures });
   if (fix.status === 'blocked') return stop('blocked', 'watch-ci', fix.blockedReason, { pr: pr.url, failures: ci.failures });
+  log(`CI fix ${fixes + 1}: ${fix.summary}`);
   if (fix.resolvedConflicts) outcome.rebaseConflicts = true;
   if (scan.verifySkill) {
     recordPublish(fix.verifyPublish || { ok: false, reason: 'the CI fixer did not say whether it published the report' }, 'the CI fixer');
   }
   const rebased = ci.failures.some((f) => f.check === 'merge-conflict');
-  if (scan.checkLines && (fix.docsChanged || (rebased && hasDocs))) {
+  if (scan.checkLines && scan.deslopSkillDir && (fix.docsChanged || (rebased && hasDocs))) {
     const reticked = await retick(`retick-${fixes + 1}`);
     if (reticked.stop) return reticked.stop;
   }

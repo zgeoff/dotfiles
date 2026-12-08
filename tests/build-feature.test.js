@@ -124,11 +124,16 @@ describe('build-feature args', () => {
   });
 
   test.each(['codex', 'gemini', '', null])('review %p stops the run at its argument check', async (review) => {
-    await expect(dryRun({ args: { review } })).rejects.toThrow('review must be "none" or a Claude model (haiku, sonnet, opus, fable), a Codex family (sol, astra, luna, terra) or a Codex model ID');
+    await expect(dryRun({ args: { review } })).rejects.toThrow('review must be "none" or a Claude model (haiku, sonnet, opus, fable), a model family the codex CLI runs (sol, astra, luna, terra) or a codex CLI model ID');
   });
 
   test.each(['', null, false, 0, 'gpt-6.2', 'Sol', 'claude-sonnet'])('builderModel %p stops the run at its argument check', async (builderModel) => {
     await expect(dryRun({ args: { builderModel } })).rejects.toThrow('builderModel must be a Claude model (haiku, sonnet, opus, fable)');
+  });
+
+  test('a multipart codex model ID is a model', async () => {
+    const run = await dryRun({ args: { review: 'gpt-5.3-codex-spark' } });
+    expect(run.prompt('review')).toContain('Use `gpt-5.3-codex-spark` as the Codex model.');
   });
 
   test('a builderModel array stops the run, even around a Codex model ID', async () => {
@@ -322,6 +327,35 @@ describe('build-feature review', () => {
     expect(opusDown.result).toMatchObject({ status: 'ready', reviewedBy: ['gpt-6.2-sol'] });
   });
 
+  test('the re-check runs on the model that reviewed, after a fallback', async () => {
+    const run = await dryRun({
+      findings: [labelDefect],
+      stubs: {
+        review: (label, prompt, opts) => (opts.model === 'haiku' ? { ran: false, failureReason: 'timed out', findings: [], wouldMerge: '' } : { findings: [labelDefect], wouldMerge: 'no' }),
+      },
+    });
+    expect(run.models).toMatchObject({ review: 'haiku', 'review-fallback': 'opus', recheck: 'opus' });
+    expect(run.call('recheck').opts.effort).toBe('medium');
+    expect(run.result).toMatchObject({ status: 'ready', reviewedBy: ['opus'] });
+  });
+
+  test('the re-check prompt holds the fixer summary', async () => {
+    const run = await dryRun({ findings: [labelDefect] });
+    expect(run.prompt('recheck-prompt')).toContain('What the fixer did, in its words: Fixed.');
+  });
+
+  test('an accepted risk stays in the result when the re-check cannot run', async () => {
+    const run = await dryRun({
+      findings: [refundRisk],
+      stubs: {
+        'fix-review': { status: 'done', summary: 'Accepted.', outcomes: [{ number: 1, action: 'accepted', detail: 'the owner sees it' }] },
+        recheck: () => null,
+      },
+    });
+    expect(run.result).toMatchObject({ status: 'blocked', stage: 'review' });
+    expect(run.result.acceptedRisks).toEqual([{ finding: { number: 1, ...refundRisk }, detail: 'the owner sees it' }]);
+  });
+
   test('when no reviewer runs, the run ends blocked at the review', async () => {
     const run = await dryRun({ stubs: { review: () => null } });
     expect(run.result).toMatchObject({ status: 'blocked', stage: 'review' });
@@ -414,6 +448,11 @@ describe('build-feature doc check', () => {
     expect(run.labels).not.toContain('open-pr');
   });
 
+  test('the reader must return a report that is not empty', async () => {
+    const run = await dryRun({ scan: docScan });
+    expect(run.call('cold-read').opts.schema.properties.report.minLength).toBe(1);
+  });
+
   test('docs with no deslop or cold-read skill block the run', async () => {
     const run = await dryRun({ scan: { ...docScan, deslopSkillDir: '' } });
     expect(run.result).toMatchObject({ status: 'blocked', stage: 'doc-check' });
@@ -500,7 +539,7 @@ describe('build-feature CI', () => {
 
   test('a CI fix that changes a doc deslops its own lines, and the run reticks from git', async () => {
     const run = await dryRun({ scan: docScan, ci: [red('docs'), green], stubs: { 'fix-ci': { status: 'done', summary: 'Fixed a link.', docsChanged: true } } });
-    expect(run.prompt('fix-ci-1')).toContain('deslop only the lines you changed, yourself, as "Text you wrote" in /skills/deslop/SKILL.md says');
+    expect(run.prompt('fix-ci-1')).toContain('Deslop only the lines you changed in them, yourself, as "Text you wrote" in /skills/deslop/SKILL.md says');
     expect(run.labels.slice(-3)).toEqual(['fix-ci-1', 'retick-1', 'watch-ci-2']);
     expect(run.prompt('retick-1')).toContain('gh pr edit 7 -R example/shop');
     expect(run.labels.filter((l) => /cold-read/.test(l))).toEqual(['cold-read']);
@@ -519,6 +558,19 @@ describe('build-feature CI', () => {
     });
     expect(run.labels).toContain('retick-1');
     expect(run.result).toMatchObject({ status: 'ready', rebaseConflicts: true });
+  });
+
+  test('a CI fix in a repo with no deslop skill gets the doc rule, and no retick', async () => {
+    const run = await dryRun({ scan: { ...plainScan, deslopSkillDir: '' }, ci: [red('docs'), green], stubs: { 'fix-ci': { status: 'done', summary: '', docsChanged: true } } });
+    expect(run.prompt('fix-ci-1')).toContain('The doc rule decides which files count as doc or skill files: Markdown under docs/.');
+    expect(run.prompt('fix-ci-1')).not.toContain('Text you wrote');
+    expect(run.labels).not.toContain('retick-1');
+  });
+
+  test('a watcher that sees no check start ends the run blocked', async () => {
+    const run = await dryRun({ ci: [{ conclusion: 'no-checks', failures: [] }] });
+    expect(run.result).toMatchObject({ status: 'blocked', stage: 'watch-ci', pr: prURL });
+    expect(run.labels).not.toContain('fix-ci-1');
   });
 
   test('a retick that dies ends failed', async () => {
