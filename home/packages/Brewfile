@@ -80,7 +80,6 @@ brew 'kubernetes-cli'
 brew 'k9s'
 brew 'int128/kubelogin/kubelogin'
 brew 'pulumi'
-brew 'infisical/get-cli/infisical'
 
 # work: dev
 brew 'shopify/shopify/shopify-cli'

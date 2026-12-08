@@ -1,10 +1,14 @@
 # ensure path arrays do not contain duplicates
 typeset -gU cdpath fpath mailpath path
 
-# macOS runs path_helper in /etc/zprofile, which moves Homebrew ahead of the PATH a login shell
-# inherits. Put ~/.local/bin back in front, so a non-interactive login shell, such as an agent's,
-# runs the wrappers there, such as gh, ahead of Homebrew's copies.
-[[ "$OSTYPE" == darwin* ]] && path=("$HOME/.local/bin" "${path[@]}")
+# macOS runs path_helper in /etc/zprofile, which puts the system folders first, then Homebrew,
+# then the PATH a login shell inherits. Put ~/.local/bin first, so its wrappers, such as gh, run
+# ahead of Homebrew's copies, then Homebrew ahead of the system folders, so git is Homebrew's
+# and not Apple's older copy, which wt refuses. mise, which .zshrc starts, goes ahead of both.
+if [[ "$OSTYPE" == darwin* ]]; then
+  [[ -d /opt/homebrew/bin ]] && path=(/opt/homebrew/bin /opt/homebrew/sbin "${path[@]}")
+  path=("$HOME/.local/bin" "${path[@]}")
+fi
 
 # set the default Less options.
 # mouse-wheel scrolling has been disabled by -X (disable screen clearing)
