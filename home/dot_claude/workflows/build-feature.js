@@ -280,7 +280,7 @@ const SCAN_SCHEMA = {
 const REPORT_SCHEMA = {
   type: 'object',
   required: ['report'],
-  properties: { report: { type: 'string', minLength: 1, description: 'Your whole report, as cold-reader.md asks for it' } },
+  properties: { report: { type: 'string', pattern: '\\S', description: 'Your whole report, as cold-reader.md asks for it' } },
 };
 
 const ANSWERS_SCHEMA = {
@@ -591,7 +591,7 @@ function recheckPrepPrompt(findings, fix, prep) {
 Copy the template in ${prep.secondOpinionDir}/references/recheck.md to ${runDir}/recheck-prompt.md, and fill in each placeholder as that file says. Keep every other word of the template.
 - \`<first prompt>\`: ${prep.promptFile}
 - \`<reviewed>\`: commit ${prep.reviewedHead}
-- \`<findings>\`: each finding below, numbered, with what was done about it, from the outcomes below. Say what changed, and never that a finding is closed.
+- \`<findings>\`: each finding below, numbered, with what was done about it, from the outcomes and the fixer's summary below, keeping every fact either gives. Say what changed, and never that a finding is closed.
 - \`<diff command>\`: \`git diff ${prep.reviewedHead}..HEAD\`
 
 The findings:
@@ -898,7 +898,7 @@ for (let fixes = 0; ; fixes++) {
     `Watch CI for PR #${pr.number} in ${prRepo} until every check completes. Pass \`-R ${prRepo}\` to every \`gh\` command: your shell may start in another repo's folder.
 
 1. Run \`gh pr checks ${pr.number} -R ${prRepo} --watch --interval 60\`, with a 600000 ms timeout on the command. When it times out with checks still pending, run it again, until it exits on its own.
-2. When it reports no checks at all: when \`${worktree}/.github/workflows\` holds no workflow file, the repo has no CI, so return conclusion=green. Otherwise run \`gh pr view ${pr.number} -R ${prRepo} --json mergeable\`. When it is CONFLICTING, return conclusion=red with one failure whose check is "merge-conflict". Otherwise the checks haven't started: wait for them with \`for i in $(seq 20); do gh pr checks ${pr.number} -R ${prRepo} > /dev/null 2>&1 && break; sleep 30; done\`, then go back to step 1. When the loop ends with still no checks, return conclusion=no-checks.
+2. When it reports no checks at all: when \`${worktree}/.github/workflows\` holds no workflow file, the repo has no CI, so return conclusion=green. Otherwise run \`gh pr view ${pr.number} -R ${prRepo} --json mergeable\`. When it is CONFLICTING, return conclusion=red with one failure whose check is "merge-conflict". Otherwise the checks haven't started: wait for them with \`for i in $(seq 20); do [ -n "$(gh pr checks ${pr.number} -R ${prRepo} 2>/dev/null)" ] && break; sleep 30; done\`, which stops once any check is listed, pending or not, then go back to step 1. When the loop ends with still no checks, return conclusion=no-checks.
 3. When every check has completed and passed, return conclusion=green with no failures. When any failed, read its log (\`gh run view <run-id> -R ${prRepo} --log-failed\`, with the run IDs from \`gh run list -R ${prRepo} --branch ${branch}\`), and return one failure per failing check, with the decisive log lines. Fix nothing.${notes()}`,
     { label: `watch-ci-${fixes + 1}`, model: 'haiku', effort: 'low', schema: CI_SCHEMA, phase: 'Watch CI' },
   );

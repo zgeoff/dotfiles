@@ -450,7 +450,9 @@ describe('build-feature doc check', () => {
 
   test('the reader must return a report that is not empty', async () => {
     const run = await dryRun({ scan: docScan });
-    expect(run.call('cold-read').opts.schema.properties.report.minLength).toBe(1);
+    const { pattern } = run.call('cold-read').opts.schema.properties.report;
+    expect(['', ' ', '\n'].some((text) => new RegExp(pattern).test(text))).toBe(false);
+    expect(new RegExp(pattern).test('Question 1: read it after checkout.')).toBe(true);
   });
 
   test('docs with no deslop or cold-read skill block the run', async () => {
@@ -512,6 +514,7 @@ describe('build-feature CI', () => {
     const prompt = run.prompt('watch-ci-1');
     expect(prompt).toContain('gh pr checks 7 -R example/shop --watch --interval 60');
     expect(prompt).toContain('.worktrees/quota-check/.github/workflows');
+    expect(prompt).toContain('[ -n "$(gh pr checks 7 -R example/shop 2>/dev/null)" ] && break');
     expect(prompt).not.toMatch(/gh pr (checks|view) 7 --/);
   });
 
