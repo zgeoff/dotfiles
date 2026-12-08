@@ -1,80 +1,78 @@
 export const meta = {
   name: 'build-feature',
-  description:
-    'Implement an agreed feature plan: the builder model (sonnet by default, or a Codex model) builds on a worktree branch, Codex or Opus reviews the diff when asked, one fresh agent cold-reads the changed docs and one more fixes and deslops them, a PR opens once clean, haiku watches CI, with bounded fix loops at each gate; in a repo with a verify skill the builder verifies its own change as that skill says, and the run publishes the verify report once the PR is open',
-  whenToUse:
-    'After a feature plan has been agreed interactively. Load the build-feature skill first; it documents the args. Pass args: { plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], review?: "none" | "codex" | "opus", builderModel?: "haiku" | "sonnet" | "opus" | "fable" | "sol" | "astra" | "luna" | "terra" | "gpt-<version>-<family>", resumeNotes?: string, resumeFrom?: "implement" | "review" | "doc-check" | "open-pr" | "watch-ci" }. A run cannot pause for conversation, so bake every decision into the plan. Returns the PR URL on success, or a failure report with the branch left in place.',
+  description: 'Take an agreed plan to a CI-green PR: build, review, check the docs, open the PR and watch CI',
+  whenToUse: 'After a plan is agreed with the user. Load the build-feature skill first: it documents the args and the result.',
   phases: [
     {
       title: 'Implement',
-      detail:
-        'the builder model (sonnet unless builderModel names another; a Codex model runs through codex exec) implements the plan in a worktree, and verifies the change as the repo\'s verify skill says when the repo has one',
+      detail: 'the builder model builds the plan in a worktree, tests it, and verifies it when the repo has a verify skill',
     },
     {
       title: 'Review',
       detail:
-        'Skipped when review is "none"; otherwise haiku gets a Codex review (Opus fallback) of the diff and the builder model fixes blocking findings (max 2 rounds), checking again what each fix touches as the verify skill says',
+        'skipped when review is "none"; otherwise the review model reviews the diff from the second-opinion code-review template, the builder model fixes, accepts or answers each finding, and the review model re-checks the fixes once',
     },
     {
       title: 'Doc check',
       detail:
-        'Skipped when the branch changes no doc or skill file; otherwise haiku scouts the branch, one fresh sonnet agent cold-reads every changed doc once while another writes the intended answers from the plan and the diff, and a third compares them, fixes what the read found, deslops, runs the docs checks and commits; more than 20 changed docs are split into groups of 20 or fewer, and each group gets its own three agents',
-      model: 'sonnet',
+        'skipped when no doc or skill file changed; otherwise a cold reader and an answer writer for each group of 20 docs, then an agent that fixes what the read found, deslops and commits',
     },
     {
       title: 'Open PR',
-      detail:
-        'sonnet rebases onto the base branch, pushes, opens (or readies) the PR, and ticks the Deslop and Cold read lines; when the repo has a verify skill, one more sonnet agent publishes the verify report as that skill says',
-      model: 'sonnet',
+      detail: 'rebase, push, open the PR with its Checks lines, and publish the verify report when the repo has a verify skill',
     },
     {
       title: 'Watch CI',
-      detail:
-        'haiku watches checks and reticks the PR body; the builder model fixes red CI (max 2 rounds for the whole run), checks again what each fix touches and publishes the verify report again, as the verify skill says; a doc commit after a fix gets one more publish',
-      model: 'haiku',
+      detail: 'watch the checks, and send the builder model to fix red CI, at most 2 times',
     },
   ],
 };
 
-const MAX_FIX_ROUNDS = 2;
-// A Codex review takes 3 to 9 minutes; past this, fall back to Opus.
-const CODEX_TIMEOUT_SECONDS = 900;
-// One cold reader and one fixer read every doc file of a group; past this many
-// files their context grows too large, so a larger change is split into groups.
-const DOC_GROUP_SIZE = 20;
+const CLAUDE_MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
+// A Codex family means the newest listed Codex model of that family.
+const CODEX_FAMILIES = ['sol', 'astra', 'luna', 'terra'];
+const CODEX_MODEL_ID = /^gpt-\d+(\.\d+)*(-[a-z]+)+$/;
+// When a reviewer fails, the review moves to the other family's default.
+const FALLBACK_REVIEWER = { claude: 'sol', codex: 'opus' };
 // The stages a resume can start its notes from, in the order the run reaches them.
 const STAGES = ['implement', 'review', 'doc-check', 'open-pr', 'watch-ci'];
+const MAX_CI_FIXES = 2;
+// A review takes 3 to 9 minutes; past 15, second-opinion moves to the next model.
+const REVIEW_TIMEOUT_SECONDS = 900;
+// A Codex build can run as long as a Claude one, so the cap only stops a hung run.
+const CODEX_BUILD_TIMEOUT_SECONDS = 5400;
+// The cold-read skill gives one reader 20 files at most.
+const DOC_GROUP_SIZE = 20;
+// The subject of each doc-check commit. The Cold read line names the parent of the first one.
+const COLD_READ_SUBJECT = 'docs: fix what the cold read found and deslop the changed docs';
+
+const MODEL_RULE = `a Claude model (${CLAUDE_MODELS.join(', ')}), a model family the codex CLI runs (${CODEX_FAMILIES.join(', ')}) or a codex CLI model ID such as gpt-6.2-sol`;
+const ARGS_USAGE = `{ plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], builderModel?: model, review?: model | "none", resumeNotes?: string, resumeFrom?: ${STAGES.map((s) => `"${s}"`).join(' | ')} }, where a model is ${MODEL_RULE}`;
 
 const parsedArgs = typeof args === 'string' ? JSON.parse(args) : args;
 
 if (!parsedArgs || !parsedArgs.plan || !parsedArgs.branch) {
-  throw new Error(
-    'build-feature requires args: { plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], review?: "none" | "codex" | "opus", builderModel?: "haiku" | "sonnet" | "opus" | "fable" | "sol" | "astra" | "luna" | "terra" | "gpt-<version>-<family>", resumeNotes?: string, resumeFrom?: string }',
-  );
+  throw new Error(`build-feature requires args: ${ARGS_USAGE}`);
 }
 
 const { plan, branch, issue, prNumber, verifyCommands, resumeNotes, resumeFrom } = parsedArgs;
 const base = parsedArgs.base || 'main';
-const reviewer = parsedArgs.review || 'none';
-// The model that writes code: the implement agent, the review fixer and the CI fixer.
-// A Claude model runs as a Claude agent. A Codex family runs the newest Codex model
-// of that family, and a Codex model ID pins one model.
-const CLAUDE_BUILDERS = ['haiku', 'sonnet', 'opus', 'fable'];
-const CODEX_FAMILIES = ['sol', 'astra', 'luna', 'terra'];
-const CODEX_MODEL_ID = /^gpt-\d+(\.\d+)*-[a-z]+$/;
 const builderModel = parsedArgs.builderModel === undefined ? 'sonnet' : parsedArgs.builderModel;
-const builderIsCodex = typeof builderModel === 'string' && (CODEX_FAMILIES.includes(builderModel) || CODEX_MODEL_ID.test(builderModel));
+const reviewer = parsedArgs.review === undefined ? 'sol' : parsedArgs.review;
 
-if (!CLAUDE_BUILDERS.includes(builderModel) && !builderIsCodex) {
-  throw new Error(
-    `build-feature: builderModel must be a Claude model (${CLAUDE_BUILDERS.join(', ')}), a Codex family (${CODEX_FAMILIES.join(', ')}) or a Codex model ID such as gpt-6.2-sol, got ${JSON.stringify(builderModel)}`,
-  );
+/** The model family a model name belongs to, or null for a name that is no model. */
+function familyOf(model) {
+  if (CLAUDE_MODELS.includes(model)) return 'claude';
+  if (typeof model === 'string' && (CODEX_FAMILIES.includes(model) || CODEX_MODEL_ID.test(model))) return 'codex';
+  return null;
 }
 
-if (reviewer !== 'none' && reviewer !== 'codex' && reviewer !== 'opus') {
-  throw new Error(`build-feature: review must be "none", "codex" or "opus", got ${JSON.stringify(reviewer)}`);
+if (familyOf(builderModel) === null) {
+  throw new Error(`build-feature: builderModel must be ${MODEL_RULE}, got ${JSON.stringify(builderModel)}`);
 }
-
+if (reviewer !== 'none' && familyOf(reviewer) === null) {
+  throw new Error(`build-feature: review must be "none" or ${MODEL_RULE}, got ${JSON.stringify(reviewer)}`);
+}
 if (resumeNotes && !resumeFrom) throw new Error(`build-feature: resumeNotes needs resumeFrom, one of ${STAGES.join(', ')}`);
 if (resumeFrom && !STAGES.includes(resumeFrom)) {
   throw new Error(`build-feature: resumeFrom must be one of ${STAGES.join(', ')}, got ${JSON.stringify(resumeFrom)}`);
@@ -83,13 +81,14 @@ if (resumeFrom && !STAGES.includes(resumeFrom)) {
 const worktree = `.worktrees/${branch}`;
 // The implement stage writes the plan here once. Every later prompt names the
 // file and never pastes the plan, so a resume replays each finished stage.
-const planFile = `${worktree}/.build-feature/plan.md`;
+const runDir = `${worktree}/.build-feature`;
+const planFile = `${runDir}/plan.md`;
 
 /**
  * The resume notes join the prompts from the first agent of the `resumeFrom`
- * stage on, or of the first later stage when the run skips that one. The latch
- * only ever turns on. Every prompt before it stays byte-identical to the first
- * run's, and the Workflow tool replays those agents.
+ * stage on, or of the first later stage when the run skips that one. Every
+ * prompt before it stays byte-identical to the first run's, and the Workflow
+ * tool replays those agents.
  */
 let notesOn = false;
 function enterStage(stage) {
@@ -99,37 +98,56 @@ function notes() {
   return notesOn && resumeNotes ? `\n\nNotes from the caller for this resumed run, which come after the plan and override it where they differ:\n\n${resumeNotes}` : '';
 }
 
+/** What every later result carries, filled in as the run reaches each stage. */
+const outcome = {
+  reviewedBy: [],
+  acceptedRisks: [],
+  answeredFindings: [],
+  docCheck: null,
+  verifyPublish: null,
+  rebaseConflicts: false,
+};
+
 /**
- * Ground rules every agent that touches the repo must follow. Prepended to
- * each mutating prompt so fixer agents in later phases inherit the same
- * constraints as the implementer. Repo-specific setup comes from the repo's
- * own AGENTS.md and CLAUDE.md, never from this script.
+ * Ends the run. `failed` is for an agent that returned nothing, which a resume
+ * runs again; `blocked` is for an agent that finished and gave its reason.
  */
+function stop(status, stage, reason, more = {}) {
+  return { status, stage, branch, worktree, reason, ...outcome, ...more };
+}
+
+const HOOK_RULE = `Never bypass git hooks: no --no-verify, and no edit to a hook file. When a hook fails, fix the cause and commit again.`;
+
+/**
+ * Where the repo's vision lives. Every stage finds it by this one rule. It is
+ * read from the base branch, so a change can't rewrite the vision it is held to.
+ */
+const VISION_SOURCE = `the \`## Vision\` section of AGENTS.md as it stands on origin/${base} (\`git -C ${worktree} show origin/${base}:AGENTS.md\`), from that heading to the next \`## \` heading. When origin/${base} has no AGENTS.md, or it has no such section, the repo has no vision`;
+
+/** The ground rules for an agent that changes code. Repo setup comes from the repo's own AGENTS.md and CLAUDE.md. */
 const REPO_RULES = `
 Ground rules for working in this repo:
-- Read AGENTS.md at the repo root (and any agent docs it points to) before writing code, and load the skills it names as required reading for this kind of work. Its rules are binding.
-- Set the worktree up the way the repo's docs say: install its dependencies inside the worktree, and start any services its tests need.
-- NEVER bypass git hooks (no --no-verify, no editing hook files). If a hook fails, fix the cause and re-commit.
+- Read AGENTS.md at the repo root, and the agent docs it points to, before you change code, and load the skills it names for this kind of work. Its rules are binding.
+- Read the repo's vision before you start: ${VISION_SOURCE}. Build within it.
+- Set the worktree up as the repo's docs say: install its dependencies inside the worktree, and start the services its tests need.
+- ${HOOK_RULE}
 `;
+
+/** How to tell a repo has a verify skill. Every stage uses this one rule. */
+const HAS_VERIFY_SKILL = `AGENTS.md or CLAUDE.md names it, or \`.agents/skills/verify/\` or \`.claude/skills/verify/\` exists in the worktree`;
+const RECHECK_RULE = `When the repo has a verify skill (${HAS_VERIFY_SKILL}) and a fix changes code, load the skill, and check again what the fix touches, as that skill says, before the fix's commit.`;
+
+/** Keeps the agents that write docs before the doc check from running their own cold read or deslop. */
+const DOC_CHECK_LATER = `A later stage of this run gives every changed doc and skill file one cold read and one deslop by fresh agents. So run no cold read and no deslop yourself, even where the repo's rules ask for one, and never return status=blocked for want of one.`;
 
 const IMPLEMENT_SCHEMA = {
   type: 'object',
-  required: ['status', 'summary', 'commits'],
+  required: ['status', 'summary', 'tests'],
   properties: {
     status: { enum: ['done', 'blocked'] },
-    summary: {
-      type: 'string',
-      description: 'What was built, at PR-description altitude',
-    },
-    commits: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Commit subjects created',
-    },
-    blockedReason: {
-      type: 'string',
-      description: 'Only when status=blocked: what stopped progress and what is needed',
-    },
+    summary: { type: 'string', description: 'What was built, at PR-description altitude' },
+    tests: { type: 'string', description: 'The last test command you ran, and the end of its output' },
+    blockedReason: { type: 'string', description: 'Only when status=blocked: what stopped progress and what is needed' },
     verified: {
       type: 'string',
       description: 'Only when the repo has a verify skill: one or two sentences on what you verified, or why you could not',
@@ -137,70 +155,98 @@ const IMPLEMENT_SCHEMA = {
   },
 };
 
+const REVIEW_PREP_SCHEMA = {
+  type: 'object',
+  required: ['promptFile', 'reviewedHead', 'secondOpinionDir', 'principlesDir'],
+  properties: {
+    promptFile: { type: 'string', description: 'Absolute path of the review prompt you wrote' },
+    reviewedHead: { type: 'string', description: 'Short hash of the worktree HEAD the prompt reviews' },
+    secondOpinionDir: { type: 'string', description: 'Absolute folder of the second-opinion SKILL.md' },
+    principlesDir: { type: 'string', description: 'Absolute folder of the engineering-principles SKILL.md' },
+    blockedReason: { type: 'string', description: 'Only when a skill or file the prompt needs is missing' },
+  },
+};
+
 const FINDING = {
   type: 'object',
-  required: ['file', 'severity', 'summary'],
+  required: ['file', 'kind', 'trigger', 'effect'],
   properties: {
     file: { type: 'string' },
     line: { type: 'integer' },
-    severity: { enum: ['blocking', 'minor'] },
-    summary: { type: 'string' },
-    suggestedFix: { type: 'string' },
+    kind: { enum: ['defect', 'risk', 'unneeded'] },
+    trigger: { type: 'string', description: 'The input or sequence of events that triggers it' },
+    effect: { type: 'string', description: 'What happens then' },
+    check: { type: 'string', description: 'The check that shows it, with its output when the reviewer ran it' },
+    risk: {
+      type: 'string',
+      description: 'For a risk: whom it reaches, whether they would notice, whether it can be undone, and whether to accept or prevent it',
+    },
   },
 };
 
 const REVIEW_SCHEMA = {
   type: 'object',
+  required: ['findings', 'wouldMerge'],
+  properties: {
+    findings: { type: 'array', items: FINDING },
+    wouldMerge: { type: 'string', description: "The reviewer's last line: would it merge the change as it stands, and why" },
+  },
+};
+
+const RECHECK_SCHEMA = {
+  type: 'object',
   required: ['findings'],
   properties: {
-    findings: { type: 'array', items: FINDING },
-  },
-};
-
-const CODEX_REVIEW_SCHEMA = {
-  type: 'object',
-  required: ['ran', 'findings'],
-  properties: {
-    ran: {
-      type: 'boolean',
-      description: 'False when codex is missing, exits non-zero, times out, or returns no review',
+    findings: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['number', 'state'],
+        properties: {
+          number: { type: 'integer' },
+          state: { enum: ['closed', 'partly closed', 'open'] },
+          detail: { type: 'string', description: 'For a finding not closed: what is still wrong, what triggers it and what happens' },
+        },
+      },
     },
-    failureReason: { type: 'string', description: 'Only when ran=false' },
-    findings: { type: 'array', items: FINDING },
   },
 };
 
-const FIX_SCHEMA = {
+/** Wraps a reviewer's reply schema for a haiku agent that runs Codex and may find it unavailable. */
+function codexRunSchema(schema) {
+  return {
+    type: 'object',
+    required: ['ran', ...schema.required],
+    properties: {
+      ran: { type: 'boolean', description: 'False when codex is missing, exits non-zero, times out, or writes no reply' },
+      failureReason: { type: 'string', description: 'Only when ran=false' },
+      model: { type: 'string', description: 'The Codex model ID the command ran' },
+      ...schema.properties,
+    },
+  };
+}
+
+const REVIEW_FIX_SCHEMA = {
   type: 'object',
-  required: ['status', 'summary'],
+  required: ['status', 'summary', 'outcomes'],
   properties: {
     status: { enum: ['done', 'blocked'] },
     summary: { type: 'string' },
     blockedReason: { type: 'string' },
-    resolvedConflicts: {
-      type: 'boolean',
-      description: 'True when the fix involved resolving merge/rebase conflicts by hand',
-    },
-  },
-};
-
-const PR_SCHEMA = {
-  type: 'object',
-  required: ['url', 'number', 'resolvedConflicts'],
-  properties: {
-    url: { type: 'string' },
-    number: { type: 'integer' },
-    resolvedConflicts: {
-      type: 'boolean',
-      description: `True when the rebase onto origin/${base} hit conflicts that were resolved by hand`,
-    },
-    deslopCommit: {
-      type: 'string',
-      description: 'Only when the body ticks a Deslop line: the short hash it names',
-    },
-    coldReadCommit: {
-      type: 'string',
-      description: 'Only when the body ticks a Cold read line: the short hash it names',
+    outcomes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['number', 'action', 'detail'],
+        properties: {
+          number: { type: 'integer' },
+          action: { enum: ['fixed', 'accepted', 'answered'] },
+          detail: {
+            type: 'string',
+            description: 'fixed: the fix and its short commit hash; accepted: whom the risk reaches and why they would notice and could put it right; answered: the reason',
+          },
+        },
+      },
     },
   },
 };
@@ -221,45 +267,28 @@ const DOC_FILE = {
 
 const SCAN_SCHEMA = {
   type: 'object',
-  required: [
-    'worktreePath',
-    'head',
-    'docRule',
-    'docFiles',
-    'deslopSkillDir',
-    'coldReadSkillDir',
-    'checkLines',
-    'verifySkill',
-  ],
+  required: ['worktreePath', 'docRule', 'docFiles', 'deletedDocFiles', 'deslopSkillDir', 'coldReadSkillDir', 'rulesFiles', 'checkLines', 'verifySkill', 'hasVision'],
   properties: {
     worktreePath: { type: 'string', description: 'Absolute path of the worktree' },
-    head: { type: 'string', description: 'Short hash of the worktree HEAD' },
     docRule: {
       type: 'string',
-      description: 'The rule that decides which files count as docs, such as the pathspecs, and where the repo states it',
+      description: 'The rule that decides which files count as docs, in a form a later agent can apply to a file list, and where the repo states it',
     },
     docFiles: { type: 'array', items: DOC_FILE },
-    deletedDocFiles: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Each doc or skill file, by the same rule, that the branch deletes',
-    },
+    deletedDocFiles: { type: 'array', items: { type: 'string' }, description: 'Each doc or skill file, by the same rule, that the branch deletes' },
     deslopSkillDir: { type: 'string', description: 'Absolute folder of the deslop SKILL.md; empty when none' },
     coldReadSkillDir: { type: 'string', description: 'Absolute folder of the cold-read SKILL.md; empty when none' },
-    rulesFiles: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Absolute path of each rules file a cold reader gets',
-    },
-    checkLines: {
-      type: 'boolean',
-      description: 'True when the PR template has the "- [x] Deslop (<sha>)" and "- [x] Cold read (<sha>)" lines',
-    },
-    verifySkill: {
-      type: 'string',
-      description: 'Absolute path of the repo verify SKILL.md; empty when the repo has no verify skill',
-    },
+    rulesFiles: { type: 'array', items: { type: 'string' }, description: 'Absolute path of each rules file a cold reader gets' },
+    checkLines: { type: 'boolean', description: 'True when the PR template has the Deslop and Cold read lines' },
+    verifySkill: { type: 'string', description: 'Absolute path of the repo verify SKILL.md; empty when the repo has no verify skill' },
+    hasVision: { type: 'boolean', description: 'True when AGENTS.md on the base branch has a "## Vision" section' },
   },
+};
+
+const REPORT_SCHEMA = {
+  type: 'object',
+  required: ['report'],
+  properties: { report: { type: 'string', pattern: '\\S', description: 'Your whole report, as cold-reader.md asks for it' } },
 };
 
 const ANSWERS_SCHEMA = {
@@ -272,23 +301,19 @@ const ANSWERS_SCHEMA = {
 
 const DOC_PASS_SCHEMA = {
   type: 'object',
-  required: ['files', 'readHead', 'head', 'committed'],
+  required: ['files'],
   properties: {
     files: {
       type: 'array',
       items: {
         type: 'object',
-        required: ['path', 'clean', 'differences'],
+        required: ['path', 'differences'],
         properties: {
           path: { type: 'string', description: 'Absolute path of the doc file' },
-          clean: {
-            type: 'boolean',
-            description: 'True when every answer for this file matched yours and the reader found no contradiction in it',
-          },
           differences: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Each answer that differed, or contradiction found, with the fix you made',
+            description: 'Each answer that differed, or contradiction the reader found, with the fix you made; empty when none',
           },
         },
       },
@@ -298,67 +323,38 @@ const DOC_PASS_SCHEMA = {
       items: { type: 'string' },
       description: 'Each question for the user, rule you added, check you skipped, failure in another file, or fix that belongs in a file outside the list',
     },
-    readHead: { type: 'string', description: 'Short hash of HEAD before your commit: the commit you started from' },
-    head: { type: 'string', description: 'Short hash of HEAD after your commit, or of HEAD when nothing changed' },
-    committed: { type: 'boolean' },
-    blockedReason: { type: 'string', description: 'Only when a hook failed and you could not fix its cause' },
+    blockedReason: { type: 'string', description: 'Only when you could not finish: a hook failed, or the intended answers are missing' },
   },
 };
 
-const COMMIT_SCHEMA = {
+const PR_SCHEMA = {
   type: 'object',
-  required: ['committed', 'head'],
+  required: ['url', 'number', 'resolvedConflicts'],
   properties: {
-    committed: { type: 'boolean' },
-    head: { type: 'string', description: 'Short hash of HEAD after the commit, or of HEAD when nothing changed' },
-    blockedReason: { type: 'string', description: 'Only when a hook failed and you could not fix its cause' },
+    url: { type: 'string' },
+    number: { type: 'integer' },
+    resolvedConflicts: {
+      type: 'boolean',
+      description: `True when the rebase onto origin/${base} hit conflicts that you resolved by hand`,
+    },
   },
 };
 
-const RETICK_SCHEMA = {
+const TICK_SCHEMA = {
   type: 'object',
-  required: ['deslopCommit', 'coldReadCommit'],
+  required: ['ticked'],
   properties: {
-    deslopCommit: { type: 'string' },
-    coldReadCommit: { type: 'string' },
+    ticked: { type: 'boolean', description: 'True once the PR body holds the Checks lines the rule gives' },
+    reason: { type: 'string', description: 'Only when ticked=false: what stopped you' },
   },
-};
-
-const DOC_FILES_CHANGED = {
-  type: 'array',
-  items: { type: 'string' },
-  description:
-    'Each doc or skill file, by the doc rule in the prompt, that your commits changed and that still exists after them, as an absolute path. Never a file you deleted',
-};
-
-const DOC_FILES_DELETED = {
-  type: 'array',
-  items: { type: 'string' },
-  description: 'Each doc or skill file, by the same rule, that your commits deleted, as an absolute path',
 };
 
 const PUBLISH_SCHEMA = {
   type: 'object',
   required: ['ok'],
   properties: {
-    ok: {
-      type: 'boolean',
-      description: 'True once the verify report is published for the PR as the verify skill says, an empty report included',
-    },
+    ok: { type: 'boolean', description: 'True once the verify report is published for the PR as the verify skill says, an empty report included' },
     reason: { type: 'string', description: 'Only when ok=false: what stopped the publish, and what the caller needs to publish by hand' },
-  },
-};
-
-const CI_FIX_SCHEMA = {
-  ...FIX_SCHEMA,
-  properties: {
-    ...FIX_SCHEMA.properties,
-    docFilesChanged: DOC_FILES_CHANGED,
-    docFilesDeleted: DOC_FILES_DELETED,
-    verifyPublish: {
-      ...PUBLISH_SCHEMA,
-      description: 'Only when the repo has a verify skill: how your last publish of the verify report went',
-    },
   },
 };
 
@@ -366,7 +362,7 @@ const CI_SCHEMA = {
   type: 'object',
   required: ['conclusion', 'failures'],
   properties: {
-    conclusion: { enum: ['green', 'red'] },
+    conclusion: { enum: ['green', 'red', 'no-checks'], description: 'no-checks: the repo has workflows, but none started for the PR' },
     failures: {
       type: 'array',
       items: {
@@ -375,19 +371,25 @@ const CI_SCHEMA = {
         properties: {
           check: { type: 'string' },
           summary: { type: 'string' },
-          logExcerpt: {
-            type: 'string',
-            description: 'The decisive lines from the failing log',
-          },
+          logExcerpt: { type: 'string', description: 'The decisive lines from the failing log' },
         },
       },
     },
   },
 };
 
-// A Codex build can run as long as a Claude one, and the Workflow tool shows it
-// as one waiting agent, so the cap only stops a hung run.
-const CODEX_BUILD_TIMEOUT_SECONDS = 5400;
+const CI_FIX_SCHEMA = {
+  type: 'object',
+  required: ['status', 'summary', 'docsChanged'],
+  properties: {
+    status: { enum: ['done', 'blocked'] },
+    summary: { type: 'string' },
+    blockedReason: { type: 'string' },
+    resolvedConflicts: { type: 'boolean', description: 'True when you rebased and resolved conflicts by hand' },
+    docsChanged: { type: 'boolean', description: 'True when your commits change or delete a doc or skill file, by the doc rule' },
+    verifyPublish: { ...PUBLISH_SCHEMA, description: 'Only when the repo has a verify skill: how your last publish of the verify report went' },
+  },
+};
 
 /**
  * Codex's --output-schema runs in strict mode: every object lists all of its
@@ -417,25 +419,25 @@ function toCodexSchema(schema, optional = false) {
   return { ...out, type: [out.type, 'null'] };
 }
 
-/** Prints the newest listed Codex model of a family, such as gpt-6.2-sol for sol, or nothing. */
-function codexModelCommand(family) {
-  return `jq -r --arg family '${family}' '[.models[] | select(.visibility == "list" and (.slug | test("^gpt-[0-9.]+-" + $family + "$"))) | {slug, version: (.slug | capture("^gpt-(?<v>[0-9.]+)-").v | split(".") | map(tonumber))}] | sort_by(.version) | last | .slug // empty' ~/.codex/models_cache.json`;
+/** How an agent names the Codex model: a model ID as given, or the newest listed model of a family. */
+function codexModelLine(model) {
+  if (!CODEX_FAMILIES.includes(model)) return `Use \`${model}\` as the Codex model.`;
+  const lookup = `jq -r --arg family '${model}' '[.models[] | select(.visibility == "list" and (.slug | test("^gpt-[0-9.]+-" + $family + "$"))) | {slug, version: (.slug | capture("^gpt-(?<v>[0-9.]+)-").v | split(".") | map(tonumber))}] | sort_by(.version) | last | .slug // empty' ~/.codex/models_cache.json`;
+  return `Use the model that \`${lookup}\` prints as the Codex model.`;
 }
 
 /**
  * The prompt for the haiku agent that hands one builder step to Codex. Codex
  * runs from the repo root, as a Claude builder does, so the step prompt's
  * worktree paths resolve. Its sandbox keeps the git folder read-only, so each
- * commit goes through the user's Codex approvals, and runs outside the sandbox
- * once approved. The prompt goes in through stdin, because a long plan or CI
- * log can pass the limit on one command-line argument.
+ * commit goes through the user's Codex approvals. The prompt goes in through
+ * stdin, because a long plan or CI log can pass the limit on one argument.
  */
 function codexBuilderPrompt(prompt, schema) {
-  const model = CODEX_FAMILIES.includes(builderModel) ? `the model that \`${codexModelCommand(builderModel)}\` prints` : `\`${builderModel}\``;
   return `Hand one step of a feature build to Codex, and return Codex's reply. Do not do the step yourself, read the code, or change any file in the worktree.
 
 1. From the repo root, run \`git fetch origin\`. When ${worktree} does not exist, create it with \`git worktree add ${worktree} -b ${branch} origin/${base}\`, or with \`git worktree add ${worktree} ${branch}\` when the branch already exists.
-2. Use ${model} as the Codex model. When it is empty, return status=blocked with blockedReason "Codex builder failed: no Codex model in the ${builderModel} family", summary "Codex did not finish the step" and every other required field empty, and stop.
+2. ${codexModelLine(builderModel)} When it is empty, return status=blocked with blockedReason "Codex builder failed: no Codex model in the ${builderModel} family", summary "Codex did not finish the step" and every other required field empty, and stop.
 3. Make a scratch folder outside the repo with \`mktemp -d\`. Write the step's prompt, the text between the PROMPT markers below, to \`prompt.md\` in it, byte for byte. Write the schema, the JSON between the SCHEMA markers, to \`schema.json\` in it.
 4. From the repo root, run this command in the background, and wait for it to exit. Put in the absolute repo root, the scratch folder and the model:
 
@@ -459,281 +461,212 @@ SCHEMA`;
  * haiku agent that calls Codex, under the same label and schema.
  */
 function runBuilder(prompt, opts) {
-  if (!builderIsCodex) return agent(prompt, { ...opts, model: builderModel });
+  if (familyOf(builderModel) === 'claude') return agent(prompt, { ...opts, model: builderModel });
   return agent(codexBuilderPrompt(prompt, opts.schema), { ...opts, model: 'haiku' });
 }
 
 /**
- * How a fixer handles review findings, in the same words as the delivery
- * brief, so a finding's whole class lands in one round.
+ * Runs one reviewer on a prompt file the run wrote from a second-opinion
+ * template, and returns `{ ran, model, reply, reason }`. A Claude reviewer
+ * reads the file as an agent of its model; a Codex reviewer runs through a
+ * haiku agent that calls Codex read-only, as second-opinion's commands say.
  */
-const FIX_RULES = `For each finding, re-read the rule it cites (AGENTS.md, a skill it names, or the plan), search the whole PR diff (\`git -C ${worktree} diff origin/${base}...HEAD\`) for other breaks of that rule, and fix all of them. Hold new code, tests included, to every rule. Fix all of it in one round of commits. A round limit is never a reason to skip a fix or to leave a finding in the branch's own code for a follow-up. Change nothing the findings and their rules don't reach.`;
-
-const CLASSIFY = `Classify each finding:
-- blocking: correctness bugs, broken or missing tests for new behaviour, deviations from the plan, security problems, AGENTS.md violations that hooks/CI will not catch.
-- minor: real but non-blocking improvements. Report them; they will be surfaced to the human reviewer, not fixed here.`;
-
-/**
- * A repo's verify skill publishes its report to the PR, outside the diff, so
- * no review round can read it.
- */
-const REPORT_SCOPE = `The published verify report is not in the diff, so a reviewer raises no finding about it.`;
-
-/** How to tell a repo has a verify skill, for an agent that runs before the scout. */
-const HAS_VERIFY_SKILL = `AGENTS.md or CLAUDE.md names it, or \`.agents/skills/verify/\` or \`.claude/skills/verify/\` exists`;
-
-/**
- * Tells an agent that writes docs before the doc check to leave the cold read
- * and the deslop to it, even when the repo's rules ask for both.
- */
-const DOC_CHECK_LATER = `A later stage of this run gives every changed doc and skill file one cold read by fresh agents, fixes what the read finds and deslops. So run no cold read and no deslop yourself, even where the repo's rules ask for one, and never return status=blocked for want of one.`;
-
-/** The same for the CI fixer, whose doc changes get what `followDocChanges` gives them. */
-const DOC_CHECK_AFTER_FIX = `After your push, fresh agents of this run deslop each doc or skill file your commits changed, and cold-read each one that no cold reader of this run has read. So run no cold read and no deslop yourself, even where the repo's rules ask for one, and never return status=blocked for want of one.`;
-
-/** Keeps the verdicts current after a fixer changes code. */
-const RECHECK = `check again what the fix touches as that skill says, before the fix's commit`;
-const RECHECK_RULE = `After a fix changes code, and when the repo has a verify skill (${HAS_VERIFY_SKILL}), load it, and ${RECHECK}.`;
-
-const opusReviewPrompt = `You are reviewing an unpushed feature branch before it becomes a PR. Repo root is the current directory; the branch lives in the worktree at ${worktree}. Read AGENTS.md first and load the skills it names for code and tests; their conventions are binding, and convention violations that tooling cannot catch are in scope.
-
-Review the full diff (\`git -C ${worktree} diff origin/${base}...HEAD\`) and read surrounding source where the diff alone is ambiguous. The plan this branch implements is in ${planFile}: read it first. ${REPORT_SCOPE}
-
-${CLASSIFY}
-Do not modify any files. No praise, no restating the diff.`;
-
-const codexReviewPrompt = `Get a Codex review of the feature branch in the worktree at ${worktree}, and return its findings. Do not review the code yourself, and do not modify any files.
-
-1. Load the \`second-opinion\` skill, and write the prompt for a review as its "Write the prompt" and "Ask for a reply shape" sections say. First run \`git -C ${worktree} fetch origin\`, so origin/${base} is current. The diff command for the prompt is \`git diff origin/${base}...HEAD\`. The rules to paste come from the repo's AGENTS.md and the skills it names, for the files the diff touches. The plan in ${planFile} says what the change is for: in the prompt, tell Codex to read \`.build-feature/plan.md\` in the worktree, and never paste the plan. ${REPORT_SCOPE} Put that rule in the prompt. When a previous round's findings are listed at the end, ask Codex to check only those fixes, and to raise no new findings.
-2. From inside the worktree, run the Codex command from the skill's commands reference, wrapped in \`timeout ${CODEX_TIMEOUT_SECONDS}\`, with the prompt and reply files in a scratch folder outside the worktree. Run it in the background and wait for it.
-3. If \`codex\` is not installed, exits non-zero, hits the timeout, or writes no reply, return ran=false with the reason and an empty findings list. Don't fall back to another model yourself: the workflow does that.
-4. Otherwise return ran=true, and map each Codex finding into the findings list, keeping its file and line. Skip the skill's "After the answer" steps: a later stage fixes the findings.
-
-${CLASSIFY}`;
-
-/**
- * One review pass with the configured routing. Codex runs first unless the
- * caller chose Opus; Opus covers any Codex failure. `prior` holds the
- * blocking findings a fixer has since addressed, for re-review rounds.
- */
-async function reviewPass(label, prior) {
-  const recheck = prior
-    ? `\n\nA previous review round found these blocking findings, which a fixer has since addressed with new commits:\n\n${JSON.stringify(prior, null, 2)}\n\nCheck only these listed fixes: verify each is genuinely resolved. Return only the findings that are still open (they stay blocking; genuinely fixed ones are dropped). Raise no new findings.`
-    : '';
-  if (reviewer === 'codex') {
-    const codex = await agent(codexReviewPrompt + recheck + notes(), {
-      label: `codex-${label}`,
-      model: 'haiku',
-      schema: CODEX_REVIEW_SCHEMA,
-      phase: 'Review',
-    });
-    if (codex && codex.ran) return { by: 'codex', findings: codex.findings };
-    log(`Codex review unavailable (${codex ? codex.failureReason : 'agent died'}); falling back to Opus`);
+async function runReviewer(model, promptFile, soDir, schema, label) {
+  const replyFile = promptFile.replace(/\.md$/, `-${model}-reply.md`);
+  if (familyOf(model) === 'claude') {
+    const reply = await agent(
+      `Read ${promptFile} and do what it asks: it is your whole task. Run each command from the worktree at ${worktree}. Read only, and change no file. Return what it asks you to report, in the fields of your result.${notes()}`,
+      { label, model, effort: 'medium', schema, phase: 'Review' },
+    );
+    return reply ? { ran: true, model, reply } : { ran: false, model, reason: 'the reviewer agent died or was skipped' };
   }
-  const opus = await agent(opusReviewPrompt + recheck + notes(), {
-    label: `opus-${label}`,
-    model: 'opus',
-    schema: REVIEW_SCHEMA,
-    phase: 'Review',
-  });
-  return opus ? { by: 'opus', findings: opus.findings } : null;
+  const run = await agent(
+    `Get a Codex reply to the prompt in ${promptFile}, and return it. Do not review the code yourself, and change no file.
+
+1. ${codexModelLine(model)} When it is empty, return ran=false with failureReason "no Codex model in the ${model} family".
+2. From the worktree root, ${worktree}, run the Codex command in ${soDir}/references/commands.md as written, with that model in \`-c model=\`, the prompt file ${promptFile} and the reply file ${replyFile}, wrapped in \`timeout ${REVIEW_TIMEOUT_SECONDS}\`. Run it in the background and wait for it to exit.
+3. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves the reply file empty, return ran=false with the reason.
+4. Otherwise return ran=true and the model ID, and put the reply into your result's fields, keeping the reply's own words. Never add, drop, merge or judge a finding.${notes()}`,
+    { label, model: 'haiku', schema: codexRunSchema(schema), phase: 'Review' },
+  );
+  if (!run) return { ran: false, model, reason: 'the agent that runs Codex died or was skipped' };
+  if (!run.ran) return { ran: false, model, reason: run.failureReason || 'Codex gave no reply' };
+  return { ran: true, model: run.model || model, reply: run };
 }
 
-function buildReviewFixPrompt(blocking) {
-  return `A reviewer found blocking problems on the feature branch in the worktree at ${worktree}. Fix these findings:
+/** Runs a reviewer model, then the other family's default when it fails. */
+async function runReviewerWithFallback(model, promptFile, soDir, schema, label) {
+  const first = await runReviewer(model, promptFile, soDir, schema, label);
+  if (first.ran) return first;
+  const fallback = FALLBACK_REVIEWER[familyOf(model)];
+  log(`${label}: ${model} did not run (${first.reason}); falling back to ${fallback}`);
+  const second = await runReviewer(fallback, promptFile, soDir, schema, `${label}-fallback`);
+  if (second.ran) return second;
+  return { ran: false, reason: `${model}: ${first.reason}; ${fallback}: ${second.reason}` };
+}
+
+/** The review prompt: second-opinion's code-review template, filled from the run. */
+function reviewPrepPrompt(tests) {
+  return `Write the review prompt for the feature branch in the worktree at ${worktree}. Change no file outside ${runDir}/.
+
+1. Run \`git -C ${worktree} fetch origin\`. Find the second-opinion and engineering-principles skills: the folder holding each one's SKILL.md, from the worktree's \`.agents/skills/\` or \`.claude/skills/\` first, else from where your agent loads skills, such as \`~/.claude/skills/\`, with symlinks resolved. When either is missing, return blockedReason naming it.
+2. Copy the template in second-opinion's \`references/code-review.md\` to ${runDir}/review-prompt.md, and fill in each placeholder as that file says. Keep every other word of the template.
+   - \`<repo>\`: the repo's name.
+   - \`<purpose>\`: one to three sentences on what the change is for, from the plan in ${planFile}, then "The whole plan is in \`.build-feature/plan.md\`." Never paste the plan.
+   - \`<diff command>\`: \`git diff origin/${base}...HEAD\`.
+   - \`<acceptance>\`: "Each item of the plan in \`.build-feature/plan.md\`, built as written."
+   - \`<rules>\`: start with the repo's vision, ${VISION_SOURCE}. Paste the section in full, then add this line: "Raise a finding wherever the change works against this vision." When the repo has no vision, write "The repo has no vision section." instead. Then paste in full the rules from the repo's AGENTS.md and the skills it names that bear on the files the diff touches; then engineering-principles' SKILL.md in full. When the diff changes files that a skill governs, such as feature maps under a verify skill, or changes a skill's own files, paste that skill as it stands on origin/${base} too: it holds rules the change must keep. Add this line: "The published verify report is not in the diff, so raise no finding about it."
+   - \`<accepted>\`: the plan's "Accepted risks" section, and the accepted risks of each design doc or decision record the plan names, pasted in full. Write "none" only when none of them lists any.
+   - \`<test output>\`: the text below the TESTS marker.
+3. Return the prompt file's absolute path, the short hash of the worktree's HEAD, and the two skill folders.${notes()}
+
+TESTS
+${tests}`;
+}
+
+/**
+ * The review: one review, one fix round, and one re-check of the fixes, as
+ * second-opinion says. Returns `{ stop }` when the run ends here, or `{}`.
+ */
+async function runReview(tests) {
+  const prep = await agent(reviewPrepPrompt(tests), { label: 'review-prompt', model: 'sonnet', schema: REVIEW_PREP_SCHEMA, phase: 'Review' });
+  if (!prep) return { stop: stop('failed', 'review', 'the agent that writes the review prompt died or was skipped') };
+  if (prep.blockedReason) return { stop: stop('blocked', 'review', prep.blockedReason) };
+
+  const review = await runReviewerWithFallback(reviewer, prep.promptFile, prep.secondOpinionDir, REVIEW_SCHEMA, 'review');
+  if (!review.ran) return { stop: stop('blocked', 'review', `no reviewer ran: ${review.reason}`) };
+  outcome.reviewedBy.push(review.model);
+  const findings = review.reply.findings.map((finding, i) => ({ number: i + 1, ...finding }));
+  log(`Reviewed by ${review.model}: ${findings.length} finding(s). ${review.reply.wouldMerge}`);
+  if (findings.length === 0) return {};
+
+  const fix = await runBuilder(reviewFixPrompt(findings, prep), { label: 'fix-review', schema: REVIEW_FIX_SCHEMA, phase: 'Review' });
+  if (!fix) return { stop: stop('failed', 'review', 'the review fixer died or was skipped', { outstandingFindings: findings }) };
+  if (fix.status === 'blocked') return { stop: stop('blocked', 'review', fix.blockedReason, { outstandingFindings: findings }) };
+
+  const withOutcome = (action) =>
+    fix.outcomes
+      .filter((o) => o.action === action)
+      .map((o) => ({ finding: findings.find((f) => f.number === o.number), detail: o.detail }));
+  outcome.acceptedRisks = withOutcome('accepted');
+  outcome.answeredFindings = withOutcome('answered');
+
+  const recheckPrep = await agent(recheckPrepPrompt(findings, fix, prep), {
+    label: 'recheck-prompt',
+    model: 'haiku',
+    schema: { type: 'object', required: ['promptFile'], properties: { promptFile: { type: 'string' } } },
+    phase: 'Review',
+  });
+  if (!recheckPrep) return { stop: stop('failed', 'review', 'the agent that writes the re-check prompt died or was skipped', { outstandingFindings: findings }) };
+  const recheck = await runReviewerWithFallback(review.model, recheckPrep.promptFile, prep.secondOpinionDir, RECHECK_SCHEMA, 'recheck');
+  if (!recheck.ran) return { stop: stop('blocked', 'review', `no reviewer re-checked the fixes: ${recheck.reason}`, { outstandingFindings: findings }) };
+  if (!outcome.reviewedBy.includes(recheck.model)) outcome.reviewedBy.push(recheck.model);
+
+  const states = new Map(recheck.reply.findings.map((f) => [f.number, f]));
+  const open = findings
+    .filter((f) => states.get(f.number)?.state !== 'closed')
+    .map((f) => ({ ...f, recheck: states.get(f.number) || { number: f.number, state: 'open', detail: 'the re-check did not report on it' } }));
+  if (open.length > 0) {
+    return { stop: stop('review-blocked', 'review', `${open.length} finding(s) still open after the re-check`, { outstandingFindings: open }) };
+  }
+  log(`Re-check clean: ${outcome.acceptedRisks.length} risk(s) accepted, ${outcome.answeredFindings.length} finding(s) answered`);
+  return {};
+}
+
+function reviewFixPrompt(findings, prep) {
+  return `A reviewer read the feature branch in the worktree at ${worktree}, with the review prompt in ${prep.promptFile}, and raised these findings, numbered:
+
+${JSON.stringify(findings, null, 2)}
 ${REPO_RULES}
-${JSON.stringify(blocking, null, 2)}
+Act on each finding as "Act on the findings" in ${prep.secondOpinionDir}/references/code-review.md says, with the risk test under "Risks" in ${prep.principlesDir}/SKILL.md. The plan is in ${planFile}.
 
-${FIX_RULES}
+- A defect: reproduce it with the check it gives, or with a test that fails, then fix it. When you can't reproduce it, change nothing for it, and answer it with what you tried.
+- A risk: run the risk test. Accept a risk that the person it reaches would notice and could put right: change no code for it. Prevent one that reaches someone unnoticed, or can't be undone, and add a test that fails without the fix. A risk the plan or its design accepts stays accepted, unless the change alters whom it reaches or whether they would notice.
+- Something unneeded: cut it, or answer the finding with why the plan needs it.
 
-The plan the branch implements, for context, is in ${planFile}.
+Weigh each finding against the repo's vision too. When the fix it asks for would work against the vision, build nothing for it: answer it with the conflict, quoting the vision's line.
 
-${RECHECK_RULE} Do not publish the verify report: a later stage does that.
+Put an exact check, such as a count, a payload or an order, in a test, never in a feature file, a skill or a verify helper: an agent reads those, and nothing runs them as tests.
+
+For each fix, search the whole diff (\`git -C ${worktree} diff origin/${base}...HEAD\`) for other breaks of the same rule, and fix them too. Change nothing the findings don't reach. ${RECHECK_RULE} Do not publish the verify report: a later stage does that.
 
 ${DOC_CHECK_LATER}
 
-Commit the fixes (hooks must pass). Do not push.${notes()}`;
+Commit the fixes. Do not push. Return, for each finding by its number, what you did: fixed, accepted or answered, with the detail the schema asks for.${notes()}`;
 }
 
-/**
- * The review gate: one review, then a bounded number of fix and re-check
- * rounds. Returns `{ stop }` with the run's result when the run ends here, or
- * `{ summary }` with who reviewed and the minor findings once the branch is clean.
- */
-async function runReviewGate() {
-  let review = await reviewPass('review', null);
-  if (!review)
-    return {
-      stop: {
-        status: 'failed',
-        stage: 'review',
-        branch,
-        worktree,
-        reason: 'review agent died or was skipped',
-      },
-    };
-  const reviewedBy = new Set([review.by]);
-  const firstReview = review;
+function recheckPrepPrompt(findings, fix, prep) {
+  return `Write a re-check prompt. Change no file outside ${runDir}/.
 
-  let blocking = review.findings.filter((f) => f.severity === 'blocking');
-  for (let round = 1; blocking.length > 0 && round <= MAX_FIX_ROUNDS; round++) {
-    log(`Review round ${round}: ${blocking.length} blocking finding(s), dispatching fixer`);
-    const fix = await runBuilder(buildReviewFixPrompt(blocking), {
-      label: `fix-review-${round}`,
-      schema: FIX_SCHEMA,
-      phase: 'Review',
-    });
-    if (!fix || fix.status === 'blocked') {
-      return {
-        stop: {
-          status: 'blocked',
-          stage: 'review-fix',
-          branch,
-          worktree,
-          reason: fix ? fix.blockedReason : 'fixer agent died or was skipped',
-          outstandingFindings: blocking,
-        },
-      };
-    }
-    review = await reviewPass(`re-review-${round}`, blocking);
-    if (!review)
-      return {
-        stop: {
-          status: 'failed',
-          stage: 'review',
-          branch,
-          worktree,
-          reason: 're-review agent died or was skipped',
-        },
-      };
-    reviewedBy.add(review.by);
-    blocking = review.findings.filter((f) => f.severity === 'blocking');
-  }
+Copy the template in ${prep.secondOpinionDir}/references/recheck.md to ${runDir}/recheck-prompt.md, and fill in each placeholder as that file says. Keep every other word of the template.
+- \`<first prompt>\`: ${prep.promptFile}
+- \`<reviewed>\`: commit ${prep.reviewedHead}
+- \`<findings>\`: each finding below, numbered, with what was done about it, from the outcomes and the fixer's summary below, keeping every fact either gives. Say what changed, and never that a finding is closed.
+- \`<diff command>\`: \`git diff ${prep.reviewedHead}..HEAD\`
 
-  // A re-review returns only the still-open listed findings, so the first
-  // review's minor findings carry forward into the report.
-  const minorFindings = firstReview.findings.filter((f) => f.severity === 'minor');
-  if (review !== firstReview) minorFindings.push(...review.findings.filter((f) => f.severity === 'minor'));
+The findings:
+${JSON.stringify(findings, null, 2)}
 
-  if (blocking.length > 0) {
-    return {
-      stop: {
-        status: 'review-blocked',
-        branch,
-        worktree,
-        reason: `blocking findings remain after ${MAX_FIX_ROUNDS} fix rounds`,
-        outstandingFindings: blocking,
-        minorFindings,
-        reviewedBy: [...reviewedBy],
-      },
-    };
-  }
-  log(`Review clean by ${[...reviewedBy].join(' + ')} (${minorFindings.length} minor finding(s) noted)`);
-  return { summary: { reviewedBy: [...reviewedBy], minorFindings } };
+What the fixer did, in its words: ${fix.summary}
+${JSON.stringify(fix.outcomes, null, 2)}
+
+Return the prompt file's absolute path.${notes()}`;
 }
 
-/**
- * Finds what the doc check and the publish step need, since the script can't
- * read the repo: the changed doc files by the repo's own rule, the skills that
- * check them, the PR template's tick lines, and the verify skill.
- */
-const scanPrompt = `Scout the feature branch in the worktree at ${worktree} for two later stages. Change no file.
-
-1. Run \`git -C ${worktree} fetch origin\`, then list the files the branch adds or changes: \`git -C ${worktree} diff --name-only --diff-filter=d origin/${base}...HEAD\`.
-2. Decide which of them count as doc or skill files, by the repo's own rule. Read the rule from the repo: the PR template's Checks section, the repo's docs-writing and project-docs-writing skills, its deslop and cold-read skills, and its docs-check script. When the repo runs the chex docs checks (\`@zgeoff/chex\`, or a \`check:docs\` script), count at least every file the chex pr-body check counts: the pathspecs in the \`if [ "$#" -eq 0 ]\` block of chex's \`src/docs/check-prose.sh\` (each README.md outside .claude/ and .agents/, Markdown under docs/, each results.md, and skill Markdown under .agents/skills/, .claude/skills/, skills/ and sync/skills/). A narrower list fails that check. Return the rule you used as docRule, in a form a later agent can apply to a file list. Return each doc file the branch deletes in deletedDocFiles: chex counts a deletion too (\`git -C ${worktree} diff --name-only --diff-filter=D origin/${base}...HEAD\`). For each other doc file, return its absolute path, whether it is a skill (anything an agent reads to do its work, such as a SKILL.md, a reference, a brief or AGENTS.md) or a doc, and each heading whose section the branch adds or changes (\`git -C ${worktree} diff origin/${base}...HEAD -- <file>\`), or ["the whole file"] for a new file.
-3. Find the deslop and cold-read skills: the folder holding each one's SKILL.md, from the worktree's \`.agents/skills/\` or \`.claude/skills/\` first, else from where your agent loads skills, such as \`~/.claude/skills/\`. Return absolute paths, with symlinks resolved, or an empty string when a skill is missing. Collect the rules files the cold-read skill's "Run it" step 2 names, as absolute paths.
-4. Return checkLines=true when the repo's PR template (such as \`.github/PULL_REQUEST_TEMPLATE.md\`) holds the lines \`- [x] Deslop (<sha>)\` and \`- [x] Cold read (<sha>)\`, in its text or its comments.
-5. Find the repo's verify skill, by its own instructions: AGENTS.md or CLAUDE.md, or a \`.agents/skills/verify/\` or \`.claude/skills/verify/\` folder in the worktree. Return the absolute path of its SKILL.md, or an empty string when the repo has none.
-6. Return the absolute path of the worktree, and the short hash of its HEAD.`;
-
-/**
- * Where the commits the PR body ticks stand. `deslop` moves to each later
- * commit that a deslop checked; `coldRead` stays on the commit the cold
- * read read, which chex accepts after later doc commits.
- */
-function chooseTicks(readHead, finalHead) {
-  return { deslop: finalHead, coldRead: readHead };
-}
-
-function moveDeslopTick(ticks, head) {
-  return ticks ? { ...ticks, deslop: head } : ticks;
-}
-
-function relativeTo(root, path) {
-  return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
-}
-
-function shortName(path) {
-  return path.split('/').filter(Boolean).slice(-2).join('/');
-}
-
-// The repo's scripted docs checks, as step 1 of the cold-read skill's "Run it" names them.
-const DOCS_CHECKS = `the checks a \`check:docs\` script lists when the repo has one, else \`bun x @zgeoff/chex prose length links readmes skill\``;
-
-/**
- * The one exception to "edit no file outside the list": a doc that the repo
- * mirrors or hashes elsewhere fails the repo's own checks once only it changes.
- */
-const MIRROR_RULE = `When the repo's docs or lint say that a file you edited is mirrored or hashed elsewhere (a template and its copies, a recorded hash), bring the copies and the hash up to date in the same commit, as the repo's own docs say.`;
-
-function folderOf(path) {
-  return path.slice(0, path.lastIndexOf('/'));
-}
-
-/**
- * Splits the doc files into groups of DOC_GROUP_SIZE or fewer, and keeps the
- * files of one folder together. Takes the folders largest first, and places
- * each one whole in the first group with room for all of it, or in a new
- * group when none has room. So a folder of DOC_GROUP_SIZE or fewer files is
- * never split, and the groups can be more than the files need. A larger
- * folder is cut into chunks of DOC_GROUP_SIZE, and its last, smaller chunk is
- * placed like a folder. Each group lists its files in the scout's order.
- */
-function groupDocFiles(files) {
-  const order = new Map(files.map((file, i) => [file, i]));
-  const folders = new Map();
-  for (const file of files) {
-    const folder = folderOf(file.path);
-    if (!folders.has(folder)) folders.set(folder, []);
-    folders.get(folder).push(file);
-  }
-  // A stable sort, so folders of one size keep the scout's order.
-  const largestFirst = [...folders.values()].sort((a, b) => b.length - a.length);
+function chunk(items, size) {
   const groups = [];
-  for (const folder of largestFirst) {
-    for (let next = 0; next < folder.length; next += DOC_GROUP_SIZE) {
-      const chunk = folder.slice(next, next + DOC_GROUP_SIZE);
-      let group = groups.find((placed) => placed.length + chunk.length <= DOC_GROUP_SIZE);
-      if (!group) {
-        group = [];
-        groups.push(group);
-      }
-      group.push(...chunk);
-    }
-  }
-  return groups.map((group) => group.sort((a, b) => order.get(a) - order.get(b)));
+  for (let i = 0; i < items.length; i += size) groups.push(items.slice(i, i + size));
+  return groups;
 }
 
 function listDocFiles(files) {
   return files.map((f) => `- ${f.path} (a ${f.kind}): ${f.sections.join('; ')}`).join('\n');
 }
 
+// The repo's scripted docs checks, as step 1 of the cold-read skill's "Run it" names them.
+const DOCS_CHECKS = `the checks a \`check:docs\` script lists when the repo has one, else \`bun x @zgeoff/chex prose length links readmes skill\``;
+
+/** The one exception to "edit no file outside the list". */
+const MIRROR_RULE = `When the repo's docs or lint say that a file you edited is mirrored or hashed elsewhere, such as a template and its copies, bring the copies and the hash up to date in the same commit.`;
+
 /**
- * The cold-read skill's own prompt and nothing else, so the reader stays
- * blind: no plan, no notes, no word on what changed. One reader takes every
- * file of a group, each with its own kind.
+ * The commits the PR body's Checks lines name, found from git each time, so a
+ * rebase or a later commit never leaves a stale hash.
  */
+function tickRule(scan) {
+  return `Name each commit from git, never from memory, and give its short hash. The doc rule: ${scan.docRule}
+- \`- [x] Deslop (<hash>)\`: the newest commit in \`git -C ${worktree} log origin/${base}..HEAD\` that changes or deletes a file the doc rule counts. Write it only when there is one.
+- \`- [x] Cold read (<hash>)\`: the parent of the oldest commit in that range with the subject \`${COLD_READ_SUBJECT}\` (\`git -C ${worktree} log --reverse --format=%H --fixed-strings --grep '${COLD_READ_SUBJECT}' origin/${base}..HEAD | head -1\`, then \`git -C ${worktree} rev-parse --short <it>^\`). Write it only when there is one.
+Keep the template's other Checks lines, such as \`- [ ] chex\`, which CI ticks.`;
+}
+
+/**
+ * Finds what the doc check and the later stages need, since the script can't
+ * read the repo: the changed doc files by the repo's own rule, the skills that
+ * check them, the PR template's tick lines, and the verify skill.
+ */
+const scanPrompt = `Scout the feature branch in the worktree at ${worktree} for later stages. Change no file.
+
+1. Run \`git -C ${worktree} fetch origin\`, then list the files the branch adds or changes: \`git -C ${worktree} diff --name-only --diff-filter=d origin/${base}...HEAD\`, and the files it deletes: \`--diff-filter=D\`.
+2. Decide which of them count as doc or skill files, by the repo's own rule: its PR template's Checks section, its docs-writing and project-docs-writing skills, and its docs checks. When the repo runs chex (\`@zgeoff/chex\`, or a \`check:docs\` script), also count every file chex counts: write a body file that holds only "## Description" and a line of text, and run \`bun x @zgeoff/chex pr-body --body-file <file> --base origin/${base} --head HEAD\` from the worktree; its Checks error names the doc files the branch changes. Return the rule you used as docRule, in a form a later agent can apply to a file list. Return the deleted doc files in deletedDocFiles. For each other doc file, return its absolute path, its kind as step 3 of "Run it" in the cold-read skill decides it, and each heading whose section the branch adds or changes (\`git -C ${worktree} diff origin/${base}...HEAD -- <file>\`), or ["the whole file"] for a new file.
+3. Find the deslop and cold-read skills: the folder holding each one's SKILL.md, from the worktree's \`.agents/skills/\` or \`.claude/skills/\` first, else from where your agent loads skills, such as \`~/.claude/skills/\`. Return absolute paths, with symlinks resolved, or an empty string when a skill is missing. Return the rules files that the cold-read skill's "Run it" step 2 names for these files, as absolute paths.
+4. Return checkLines=true when the repo's PR template (such as \`.github/PULL_REQUEST_TEMPLATE.md\`) holds the lines \`- [x] Deslop (<sha>)\` and \`- [x] Cold read (<sha>)\`, in its text or its comments.
+5. Find the repo's verify skill: ${HAS_VERIFY_SKILL}. Return the absolute path of its SKILL.md, or an empty string when the repo has none.
+6. Return hasVision=true when the repo has a vision, by this rule: ${VISION_SOURCE}.
+7. Return the absolute path of the worktree.`;
+
+/** The cold-read skill's reader prompt, word for word, so the reader stays blind: no plan, no notes. */
 function coldReaderPrompt(scan, files) {
-  const fileLines = files.flatMap((f) => [`The file: ${f.path}`, `It is a: ${f.kind}`]);
   return `Read ${scan.coldReadSkillDir}/references/cold-reader.md and follow it as your instructions.
-${fileLines.join('\n')}
+The files, each with its kind:
+${files.map((f) => `- ${f.path} (${f.kind})`).join('\n')}
 The rules: ${scan.rulesFiles.join('\n')}`;
 }
 
 /**
  * What each changed doc is meant to tell a reader, written from the plan and
- * the diff by an agent that never sees the cold reader's report. It gets no
- * resume notes either, because a note can quote an earlier report.
+ * the diff by an agent that never sees the reader's report. It gets no resume
+ * notes, because a note can quote an earlier report.
  */
 function intendedAnswersPrompt(scan, files, answersFile) {
   const wt = scan.worktreePath;
@@ -743,163 +676,92 @@ ${listDocFiles(files)}
 Write your answers in ${answersFile}, as steps 3 and 4 of "Run it" in ${scan.coldReadSkillDir}/SKILL.md say: answer each question in ${scan.coldReadSkillDir}/references/cold-reader.md#the-questions for each file's kind, with what the file is meant to tell a reader, from the plan and the diff. Write "doesn't apply" where that skill says to. Edit no other file, and commit nothing. Return written=true only when the file holds an answer to each question for each file.`;
 }
 
-const docCheckStop = (reason) => ({ stop: { status: 'failed', stage: 'doc-check', branch, worktree, reason } });
-
-/**
- * One blind cold read of a group's doc files, while a second agent writes the
- * intended answers. Returns `{ stop }`, or `{ report, answersFile }`.
- */
-async function readDocGroup(scan, files, tag) {
-  const answersFile = `${scan.worktreePath}/.build-feature/${tag}cold-answers.md`;
-  const readerPrompt = coldReaderPrompt(scan, files);
-  const readerOpts = { model: 'sonnet', agentType: 'general-purpose', phase: 'Doc check' };
-  // The intended answers are written while the reader reads, so no report exists yet to lean on.
-  const [firstReport, answered] = await Promise.all([
-    agent(readerPrompt, { ...readerOpts, label: `${tag}cold-read` }),
-    agent(intendedAnswersPrompt(scan, files, answersFile), { ...readerOpts, label: `${tag}cold-answers`, schema: ANSWERS_SCHEMA }),
-  ]);
-  // A read with no report doesn't count, so a fresh reader gets one more try.
-  let report = firstReport;
-  if (report === null) report = await agent(readerPrompt, { ...readerOpts, label: `${tag}cold-read-retry` });
-  // A read that never finished leaves no tick to stand on.
-  if (report === null) return docCheckStop('the cold read: no cold reader returned a report');
-  if (answered?.written !== true) return docCheckStop('the cold read: no agent wrote the intended answers');
-  return { report, answersFile };
-}
-
-/**
- * One agent compares a group's report with the intended answers, fixes what
- * the read found, deslops the changed and redrafted sections, runs the
- * scripted docs checks and commits. Returns `{ stop }` or `{ pass }`.
- */
-async function fixDocGroup(scan, files, tag, read, push) {
+function fixDocGroupPrompt(scan, files, answersFile, report) {
   const wt = scan.worktreePath;
-  const pushStep = push ? ` Then push with \`git -C ${wt} push\`, without force.` : '';
-  const pass = await agent(
-    `You wrote these doc and skill files on the feature branch in the worktree at ${wt}, for the plan in ${planFile}. Each line names the sections the branch adds or changes:
+  return `These doc and skill files changed on the feature branch in the worktree at ${wt}, for the plan in ${planFile}. Each line names the sections the branch adds or changes:
 ${listDocFiles(files)}
 
-A cold reader with none of your context has read them, and its report is at the end of this prompt. Work through these steps in order, and edit no file outside the list, with one exception. ${MIRROR_RULE}
+A cold reader with none of the builder's context has read them, and its report is at the end of this prompt. Work through these steps in order, and edit no file outside the list, with one exception. ${MIRROR_RULE}
 
-1. Read the intended answers in ${read.answersFile}. Another agent wrote them from the plan and the diff before the report existed, so they are blind to it. Leave that file as it is. When it is missing, or holds no answer for a listed file, stop: return blockedReason naming the file, and edit nothing.
-2. Act on the report as "Act on it" in that SKILL.md says: compare each answer with yours, fix the file for each finding, and redraft each section a fix lands in. Close every question yourself where that skill says to. Write into openItems each question only the user can answer, and each fix that belongs in a file outside the list, with the text you would write.
-3. Deslop, as ${scan.deslopSkillDir}/SKILL.md says, the sections each line above names and each section you redrafted. Do it yourself, in one pass, and spawn no subagent: this pass is the fresh deslop of the implementer's text. Then reread your own edits, as the "Text you wrote" section of that skill says: revert any change that changes a fact, breaks a format, cuts a rule's reason, or renames a term a check or script depends on.
+1. Read the intended answers in ${answersFile}. Another agent wrote them from the plan and the diff before the report existed. Leave that file as it is. When it is missing, or holds no answer for a listed file, stop: return blockedReason naming the file, and edit nothing.
+2. Act on the report as "Act on it" in ${scan.coldReadSkillDir}/SKILL.md says: compare each answer with the intended one, fix the file for each finding, and redraft each section a fix lands in. Close every question yourself where that skill says to. Write into openItems each question only the user can answer, and each fix that belongs in a file outside the list, with the text you would write.
+3. Deslop, as ${scan.deslopSkillDir}/SKILL.md says, the sections each line above names and each section you redrafted. Do it yourself, in one pass, and spawn no subagent. Then reread your edits: revert any change that changes a fact, breaks a format, cuts a rule's reason, or renames a term a check or script depends on.
 4. From the worktree root, run the repo's scripted docs checks: ${DOCS_CHECKS}. Fix each failure in the listed files. When a check can't run, or fails in another file, write that into openItems.
-5. Write down \`git -C ${wt} rev-parse --short HEAD\` as readHead: the commit you started from. Then commit your changes to the listed files, with the copies and hashes that exception names, and to no other file, with the message \`docs: fix what the cold read found and deslop the changed docs\`. Make no commit when nothing changed.${pushStep}
-${REPO_RULES}
-Return each file with clean=true only when every answer for it matched yours and the reader found no contradiction in it, and the short hash of HEAD after your commit.${notes()}
+5. Commit your changes to the listed files, and the copies and hashes that exception names, with the message \`${COLD_READ_SUBJECT}\`. When nothing changed, make the commit with \`--allow-empty\`: the PR's Cold read line names its parent, the commit the reader read.
+
+${HOOK_RULE}
+Return each listed file with each difference you found and fixed.${notes()}
 
 The cold reader's report:
 
-${read.report}`,
-    { label: `${tag}deslop`, model: 'sonnet', agentType: 'general-purpose', schema: DOC_PASS_SCHEMA, phase: 'Doc check' },
-  );
-  if (!pass) return docCheckStop('the deslop agent died or was skipped');
-  if (pass.blockedReason) return docCheckStop(pass.blockedReason);
-  // A file with no verdict was never compared, so it can't carry the ticks.
-  const judged = new Set(pass.files.map((f) => f.path));
-  const missed = files.filter((f) => !judged.has(f.path));
-  if (missed.length > 0) return docCheckStop(`the deslop agent returned no cold-read result for ${missed.map((f) => shortName(f.path)).join(', ')}`);
-  return { pass };
+${report}`;
 }
 
 /**
- * The doc check, for each group of `groupDocFiles`: one blind cold read of
- * the group's files, while a second agent writes the intended answers, then
- * one agent that compares the two, fixes, deslops, runs the docs checks and
- * commits. Every group's reader and answer writer run at once, and all finish
- * before the first fixing agent starts, so each reader reads the same commit.
- * The fixing agents run one at a time, because they commit to one worktree.
- * `push` adds a push, for a doc that a later commit adds.
- * Returns `{ stop }` or `{ docCheck }`.
+ * The doc check: one blind cold read for each group of up to 20 files, while a
+ * second agent writes the intended answers, then one agent per group that
+ * compares the two, fixes, deslops, runs the docs checks and commits. Every
+ * reader reads the same commit, and the fixing agents run one at a time,
+ * because they commit to one worktree. This is the PR's one cold read.
  */
-async function runDocCheck(scan, tag = '', push = false) {
-  const groups = groupDocFiles(scan.docFiles);
-  // One group keeps the labels and the answers file of a run with no split.
-  const tags = groups.map((_, i) => (groups.length === 1 ? tag : `${tag}group-${i + 1}-`));
+async function runDocCheck(scan) {
+  const groups = chunk(scan.docFiles, DOC_GROUP_SIZE);
+  const tagOf = (i) => (groups.length === 1 ? '' : `group-${i + 1}-`);
   if (groups.length > 1) log(`Doc check: ${scan.docFiles.length} doc files, read in ${groups.length} groups`);
+  const docOpts = { model: 'sonnet', agentType: 'general-purpose', phase: 'Doc check' };
 
-  const reads = await Promise.all(groups.map((files, i) => readDocGroup(scan, files, tags[i])));
-  const unread = reads.find((read) => read.stop);
-  if (unread) return unread;
+  const reads = await Promise.all(
+    groups.map(async (files, i) => {
+      const answersFile = `${scan.worktreePath}/.build-feature/${tagOf(i)}cold-answers.md`;
+      // The answers are written while the reader reads, so no report exists yet to lean on.
+      const [read, answered] = await Promise.all([
+        agent(coldReaderPrompt(scan, files), { ...docOpts, label: `${tagOf(i)}cold-read`, schema: REPORT_SCHEMA }),
+        agent(intendedAnswersPrompt(scan, files, answersFile), { ...docOpts, label: `${tagOf(i)}cold-answers`, schema: ANSWERS_SCHEMA }),
+      ]);
+      return { read, answered, answersFile };
+    }),
+  );
+  for (const { read, answered } of reads) {
+    if (!read) return { stop: stop('failed', 'doc-check', 'a cold reader died or was skipped') };
+    if (!answered) return { stop: stop('failed', 'doc-check', 'an answer writer died or was skipped') };
+    if (answered.written !== true) return { stop: stop('blocked', 'doc-check', 'an answer writer could not write the intended answers') };
+  }
 
   const passes = [];
   for (let i = 0; i < groups.length; i++) {
-    const fixed = await fixDocGroup(scan, groups[i], tags[i], reads[i], push);
-    if (fixed.stop) return fixed;
-    passes.push(fixed.pass);
+    const pass = await agent(fixDocGroupPrompt(scan, groups[i], reads[i].answersFile, reads[i].read.report), {
+      ...docOpts,
+      label: `${tagOf(i)}doc-fix`,
+      schema: DOC_PASS_SCHEMA,
+    });
+    if (!pass) return { stop: stop('failed', 'doc-check', 'the doc-fix agent died or was skipped') };
+    if (pass.blockedReason) return { stop: stop('blocked', 'doc-check', pass.blockedReason) };
+    const judged = new Set(pass.files.map((f) => f.path));
+    const missed = groups[i].filter((f) => !judged.has(f.path));
+    if (missed.length > 0) {
+      return { stop: stop('blocked', 'doc-check', `the doc-fix agent returned no result for ${missed.map((f) => f.path).join(', ')}`) };
+    }
+    passes.push(pass);
   }
-
   return {
     docCheck: {
       files: scan.docFiles.map((f) => f.path),
-      // Every reader read the commit the first fixing agent started from, and
-      // the last fixing agent's HEAD holds every group's deslop.
-      ticks: chooseTicks(passes[0].readHead, passes[passes.length - 1].head),
-      stillDiffer: passes.flatMap((pass) =>
-        pass.files.flatMap((f) => (f.clean ? [] : f.differences.map((d) => `${shortName(f.path)}: ${d}`))),
-      ),
+      differencesFixed: passes.flatMap((pass) => pass.files.flatMap((f) => f.differences.map((d) => `${f.path}: ${d}`))),
       openItems: passes.flatMap((pass) => pass.openItems || []),
     },
   };
-}
-
-/**
- * One fresh agent deslops what later commits changed in docs the doc check
- * already read, runs the prose check, commits and pushes.
- */
-async function deslopLaterChanges(scan, files, sinceRef, label) {
-  const wt = scan.worktreePath;
-  const rels = files.map((f) => relativeTo(wt, f.path)).join(' ');
-  return agent(
-    `Read ${scan.deslopSkillDir}/SKILL.md and follow it as your instructions.
-The text: each file below, in the worktree at ${wt}
-${files.map((f) => `- ${f.path} (a ${f.kind})`).join('\n')}
-Deslop these sections: in each file, each section changed since commit ${sinceRef} (\`git -C ${wt} diff ${sinceRef} -- <file>\`)
-
-Do it yourself, and spawn no subagent. When you are done, reread your own edits, as the "Text you wrote" section of the skill says: revert any change that changes a fact, breaks a format, cuts a rule's reason, or renames a term a check or script depends on. Then run the prose check from the worktree root, \`cd ${wt} && bun x @zgeoff/chex prose ${rels}\`, and fix each failure in these files. When chex can't run, skip it.
-
-${MIRROR_RULE} Then commit your changes to these files, with those copies and hashes, and to no other file, with the message \`docs: deslop the later doc changes\`, and push with \`git -C ${wt} push\`, without force. Make no commit when nothing changed.
-${REPO_RULES}
-Return committed, and the short hash of HEAD afterwards.${notes()}`,
-    { label, model: 'sonnet', agentType: 'general-purpose', schema: COMMIT_SCHEMA, phase: 'Doc check' },
-  );
-}
-
-/**
- * How an agent finds a recorded commit's copy after a rebase. A conflict
- * resolution changes the patch, so the patch ID alone can miss it.
- */
-const COPY_RULE = `Look in \`git -C ${worktree} log origin/${base}..HEAD\` for the commit whose \`git patch-id --stable\` matches the recorded one's (\`git -C ${worktree} show <old> | git patch-id --stable\`). When none matches, take the newest commit with the recorded one's subject. When none has that subject either, take the newest commit that changes a doc or skill file (\`git -C ${worktree} rev-list -1 origin/${base}..HEAD -- <the doc files>\`), or HEAD when none does. Every hash you write must be in \`git -C ${worktree} log origin/${base}..HEAD\`.`;
-
-/**
- * Edits only the Deslop and Cold read lines of the live PR body, so the
- * published verify report and CI's chex tick stay as they are.
- */
-async function retick(prRef, prRepo, ticks, rebased, label) {
-  const mapping = rebased
-    ? ` The branch was rebased since these commits were recorded, so first find each one's copy, and write the copies' short hashes. ${COPY_RULE}`
-    : '';
-  return agent(
-    `Update the Checks lines of PR #${prRef} in ${prRepo}. Pass \`-R ${prRepo}\` to every \`gh\` command. Read the live body with \`gh pr view ${prRef} -R ${prRepo} --json body -q .body\`, and change only these two lines:
-- [x] Deslop (${ticks.deslop})
-- [x] Cold read (${ticks.coldRead})
-${mapping}
-Replace the existing Deslop and Cold read lines in place. When the body has no such lines, add them to its Checks section, and when it has no Checks section, add one where the repo's PR template puts it, with the template's other lines, such as \`- [ ] chex\`. Leave every other line as it is, including the published verify report and the chex line. Hold the body in a file only this run uses, made with \`mktemp\`, and write it with \`gh pr edit ${prRef} -R ${prRepo} --body-file <file>\`. Return the two hashes the body now names.${notes()}`,
-    { label, model: 'haiku', effort: 'low', schema: RETICK_SCHEMA, phase: 'Watch CI' },
-  );
 }
 
 phase('Implement');
 enterStage('implement');
 const repoChecks =
   verifyCommands && verifyCommands.length > 0
-    ? `\nThe affected-scope gates miss cross-cutting breakage. Before your final commit, additionally run each of these from the worktree and get it green:\n${verifyCommands.map((c) => `- \`${c}\``).join('\n')}\n`
+    ? `\nBefore your final commit, also run each of these from the worktree and get it green, because the affected-scope checks miss breakage across packages:\n${verifyCommands.map((c) => `- \`${c}\``).join('\n')}\n`
     : '';
 const impl = await runBuilder(
-  `You are implementing a feature that has already been planned and agreed. Follow the plan; do not redesign it. If the plan is wrong in a way you cannot resolve locally, stop and return status=blocked with the reason rather than improvising a different design.
+  `Build a feature that has already been planned and agreed. Follow the plan; do not redesign it. When the plan is wrong in a way you can't resolve locally, stop and return status=blocked with the reason, rather than improvising another design. When the plan conflicts with the repo's vision, return status=blocked with the conflict, quoting the plan's line and the vision's, rather than build it.
 ${REPO_RULES}
-Setup: from the repo root, fetch origin and create the worktree if it does not exist (\`git worktree add ${worktree} -b ${branch} origin/${base}\`; if the branch or worktree already exists, reuse it), then set it up as the repo's docs say.
+Set up: from the repo root, fetch origin and create the worktree when it does not exist (\`git worktree add ${worktree} -b ${branch} origin/${base}\`; when the branch or worktree already exists, reuse it), then set it up as the repo's docs say.
 
 Before anything else, write the plan below to ${planFile}, byte for byte, replacing any copy already there: every later stage reads the plan from that file. Keep the folder out of git: append the line \`.build-feature/\` to \`$(git -C ${worktree} rev-parse --git-common-dir)/info/exclude\` when that file lacks it, and never commit anything under \`.build-feature/\`.
 
@@ -907,284 +769,184 @@ The plan:
 
 ${plan}
 
-Implement the plan completely, including tests for new behaviour. ${DOC_CHECK_LATER} Commit in logical increments. Pre-commit hooks often only fix lint and format on staged files, which proves nothing about types or behaviour. Before your final commit, run the repo's typecheck and the tests your change affects, as its docs describe, and get them green: later stages expect a branch that already passes.
+Build the plan completely, with tests for new behaviour. ${DOC_CHECK_LATER} Commit in logical steps. Before your final commit, run the repo's typecheck and the tests your change affects, as its docs say, and get them green: a pre-commit hook that fixes lint and format proves nothing about types or behaviour. Return in tests the last test command you ran and the end of its output: the reviewer reads it.
 ${repoChecks}
 When the repo has a verify skill (${HAS_VERIFY_SKILL}), load it, and before your final commit verify the change as that skill says: drive what the change touches in the running app, record the verdict, and update the feature file when the change adds or changes behaviour. Stop the app when you are done, as the skill says. Do not publish the report: that needs an open PR, and a later stage does it. Return in verified one or two sentences on what you verified, or why you could not. When the repo has no verify skill, skip this paragraph.
 
-Do not push and do not open a PR; later stages handle that.${notes()}`,
+Do not push, and do not open a PR: later stages do that.${notes()}`,
   { label: 'implement', schema: IMPLEMENT_SCHEMA },
 );
 
-if (!impl)
-  return {
-    status: 'failed',
-    stage: 'implement',
-    branch,
-    worktree,
-    reason: 'implementer agent died or was skipped',
-  };
-if (impl.status === 'blocked') {
-  return {
-    status: 'blocked',
-    stage: 'implement',
-    branch,
-    worktree,
-    reason: impl.blockedReason,
-  };
-}
+if (!impl) return stop('failed', 'implement', 'the implement agent died or was skipped');
+if (impl.status === 'blocked') return stop('blocked', 'implement', impl.blockedReason);
 log(`Implemented: ${impl.summary}`);
 if (impl.verified) log(`Verified by the builder: ${impl.verified}`);
 
-let reviewSummary = { reviewedBy: [], minorFindings: [] };
 if (reviewer === 'none') {
   log('Review skipped: review is "none"');
 } else {
   phase('Review');
   enterStage('review');
-  const gate = await runReviewGate();
-  if (gate.stop) return gate.stop;
-  reviewSummary = gate.summary;
+  const reviewed = await runReview(impl.tests);
+  if (reviewed.stop) return reviewed.stop;
 }
 
 phase('Doc check');
 enterStage('doc-check');
 const scan = await agent(scanPrompt + notes(), { label: 'scan-repo', model: 'haiku', effort: 'low', schema: SCAN_SCHEMA, phase: 'Doc check' });
-if (!scan)
-  return {
-    status: 'failed',
-    stage: 'scan',
-    branch,
-    worktree,
-    reason: 'scout agent died or was skipped',
-    ...reviewSummary,
-  };
+if (!scan) return stop('failed', 'doc-check', 'the scout died or was skipped');
 
-let docCheck = null;
-const docSkillsFound = Boolean(scan.deslopSkillDir && scan.coldReadSkillDir);
-const deletedDocs = scan.deletedDocFiles || [];
-if (scan.docFiles.length === 0 && deletedDocs.length === 0) {
-  log('Doc check skipped: the branch changes no doc or skill file');
-} else if (scan.docFiles.length === 0) {
-  // chex counts a deleted doc, so the body still needs its tick lines. No
-  // text is left to deslop or read, so both name the branch's HEAD.
-  log(`Doc check skipped: the branch only deletes ${deletedDocs.length} doc file(s)`);
-  docCheck = { files: [], ticks: chooseTicks(scan.head, scan.head), stillDiffer: [], openItems: [] };
-} else if (!docSkillsFound) {
-  return {
-    status: 'blocked',
-    stage: 'doc-check',
-    branch,
-    worktree,
-    reason: 'the branch changes doc files, but the scout found no deslop or cold-read skill to check them with',
-    ...reviewSummary,
-  };
+if (scan.docFiles.length === 0) {
+  log(`Doc check skipped: the branch changes no doc or skill file${scan.deletedDocFiles.length > 0 ? ' that still exists' : ''}`);
+} else if (!scan.deslopSkillDir || !scan.coldReadSkillDir) {
+  return stop('blocked', 'doc-check', 'the branch changes doc files, but the scout found no deslop or cold-read skill to check them with');
 } else {
   log(`Doc check: ${scan.docFiles.length} doc file(s)`);
-  const result = await runDocCheck(scan);
-  if (result.stop) return { ...result.stop, ...reviewSummary };
-  docCheck = result.docCheck;
-  log(
-    `Doc check done: Deslop at ${docCheck.ticks.deslop}, Cold read at ${docCheck.ticks.coldRead}, ${docCheck.stillDiffer.length} difference(s) left`,
-  );
+  const checked = await runDocCheck(scan);
+  if (checked.stop) return checked.stop;
+  outcome.docCheck = checked.docCheck;
+  log(`Doc check done: ${outcome.docCheck.differencesFixed.length} difference(s) fixed`);
 }
-let ticks = docCheck ? docCheck.ticks : null;
-// A later doc check, for a doc that only a later commit adds, turns the ticks on.
-const tickLinesOn = () => Boolean(ticks && scan.checkLines);
-const tickLines = tickLinesOn();
-// What the publish step did: null when the repo has no verify skill.
-let verifyPublish = null;
-
-/** The fields every later result carries. */
-function extras() {
-  return {
-    ...reviewSummary,
-    docCheck: docCheck ? { ...docCheck, ticks } : null,
-    verifyPublish,
-  };
-}
+const hasDocs = scan.docFiles.length > 0 || scan.deletedDocFiles.length > 0;
 
 phase('Open PR');
 enterStage('open-pr');
-let checksSpec;
-if (tickLines) {
-  checksSpec = `The branch changes doc or skill files, and a doc check ran on them. In the template's Checks section, keep its other lines, such as \`- [ ] chex\` (CI ticks it), and write these two lines, each naming the short hash of the branch's copy of the commit:
-- [x] Deslop (${ticks.deslop})
-- [x] Cold read (${ticks.coldRead})
-When the rebase in step 1 rewrote commits, find each commit's copy as follows. ${COPY_RULE} Return the two hashes you wrote as deslopCommit and coldReadCommit, always.`;
-} else if (scan.docFiles.length === 0) {
-  checksSpec = `The branch changes no doc or skill file: write the Checks section as the template says for that case.`;
-} else {
-  checksSpec = `Write the Checks section as the template says.`;
-}
+const checksSpec =
+  scan.checkLines && hasDocs
+    ? `The branch changes doc or skill files. Write the template's Checks section with these lines. ${tickRule(scan)}`
+    : `Write the Checks section as the template says for a branch that ${hasDocs ? 'changes doc files' : 'changes no doc or skill file'}.`;
 const verifySpec = scan.verifySkill
   ? 'Leave the Verification section as the template gives it, markers and all: the publish step puts the verify report there.'
   : 'The repo has no verify skill: write the Verification section, when the template has one, as the template says for that case.';
-const prBodySpec = `Write the PR body from the repo's PR template and the branch's actual final diff (\`git -C ${worktree} diff origin/${base}...HEAD\`) — do not paraphrase second-hand summaries${issue ? `, starting with \`Closes #${issue}\`` : ''}. Hold the body in a file only this run uses: create it with \`mktemp\` and pass it with \`--body-file\`. Never write it to a fixed path such as \`/tmp/body.md\`: other runs write there at the same time, and a PR can get another run's body.
+const reviewSpec =
+  outcome.acceptedRisks.length + outcome.answeredFindings.length > 0
+    ? `\n\nUnder Description, after the summary, list each review finding the run accepted or answered without a change, each in one line with whom it reaches or why it stands:\n${JSON.stringify({ accepted: outcome.acceptedRisks, answered: outcome.answeredFindings }, null, 2)}`
+    : '';
+const visionSpec = scan.hasVision
+  ? ''
+  : `\n\nUnder Description, after the summary, add the line "No vision section: AGENTS.md on ${base} has none, so no stage checked the change against a vision."`;
+const pr = await agent(
+  `Publish the feature branch in the worktree at ${worktree} as a PR against ${base}. Run each \`gh\` command from inside the worktree (\`cd ${worktree} && gh ...\`), so gh resolves the worktree's repo and not the folder your shell starts in.
+
+1. Bring the branch up to date: \`git -C ${worktree} fetch origin\`, then \`git -C ${worktree} rebase origin/${base}\`. When the rebase hits conflicts, resolve them faithfully to both sides' intent, reinstall dependencies in the worktree when their manifests changed, and return resolvedConflicts=true. Otherwise return resolvedConflicts=false.
+2. Push with \`git -C ${worktree} push -u origin ${branch}\`, adding \`--force-with-lease\` only when the rebase rewrote commits that were already pushed.
+3. ${
+    prNumber
+      ? `Update the existing PR #${prNumber}: refresh its body with \`gh pr edit ${prNumber}\` and mark it ready with \`gh pr ready ${prNumber}\`.`
+      : `Open the PR with \`gh pr create --base ${base} --head ${branch}\`.`
+  } Return its URL and number.
+
+Write the PR body from the repo's PR template and the branch's final diff (\`git -C ${worktree} diff origin/${base}...HEAD\`)${issue ? `, starting with \`Closes #${issue}\`` : ''}. Hold the body in a file made with \`mktemp\`, and pass it with \`--body-file\`: another run can write a fixed path such as \`/tmp/body.md\` at the same time.
 
 ${checksSpec}
 
-${verifySpec}
+${verifySpec}${reviewSpec}${visionSpec}
 
-For orientation only, the implementer summarized the work as: ${impl.summary}`;
-const prAction = prNumber
-  ? `Update the existing PR #${prNumber}: refresh its body with \`gh pr edit ${prNumber}\` and mark it ready for review with \`gh pr ready ${prNumber}\`. Return its URL and number.`
-  : `Open the PR with \`gh pr create --base ${base} --head ${branch}\`. Return the new PR's URL and number.`;
-// gh picks its repo from the shell's folder, which can be another checkout.
-const ghFromWorktree = `Run each \`gh\` command from inside the worktree (\`cd ${worktree} && gh ...\`), so gh resolves the worktree's repo and not the folder your shell starts in.`;
-const pr = await agent(
-  `Publish the feature branch in the worktree at ${worktree} as a PR against ${base}.
-
-1. Bring the branch up to date: \`git -C ${worktree} fetch origin\` then \`git -C ${worktree} rebase origin/${base}\`. If the rebase hits conflicts, resolve them faithfully to both sides' intent (reinstall dependencies in the worktree if their manifests changed) and return resolvedConflicts=true; if it was clean or a no-op, return resolvedConflicts=false.
-2. Push with \`git -C ${worktree} push -u origin ${branch}\`, adding \`--force-with-lease\` only if the rebase rewrote commits that were already pushed.
-3. ${prAction} ${ghFromWorktree}
-
-${prBodySpec}${notes()}`,
-  {
-    label: prNumber ? 'ready-pr' : 'open-pr',
-    model: 'sonnet',
-    schema: PR_SCHEMA,
-  },
+For orientation only, the builder summarized the work as: ${impl.summary}${notes()}`,
+  { label: prNumber ? 'ready-pr' : 'open-pr', model: 'sonnet', schema: PR_SCHEMA, phase: 'Open PR' },
 );
-if (!pr)
-  return {
-    status: 'failed',
-    stage: 'open-pr',
-    branch,
-    worktree,
-    reason: 'PR agent died or was skipped',
-  };
-let rebaseConflicts = Boolean(pr.resolvedConflicts);
+if (!pr) return stop('failed', 'open-pr', 'the PR agent died or was skipped');
+if (pr.resolvedConflicts) outcome.rebaseConflicts = true;
 log(`${prNumber ? 'PR readied' : 'PR opened'}: ${pr.url}`);
 
-// Every later gh call names the PR's repo, since the agent's shell starts in
-// the session's folder, which can be another repo's checkout.
+// Every later gh call names the PR's repo, since an agent's shell can start in another repo's checkout.
 const prRepoMatch = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+/.exec(pr.url || '');
-if (!prRepoMatch)
-  return {
-    status: 'failed',
-    stage: 'open-pr',
-    branch,
-    worktree,
-    pr: pr.url,
-    reason: `PR URL ${JSON.stringify(pr.url)} does not name a GitHub repo`,
-  };
+if (!prRepoMatch) return stop('blocked', 'open-pr', `PR URL ${JSON.stringify(pr.url)} does not name a GitHub repo`, { pr: pr.url });
 const prRepo = prRepoMatch[1];
-// Without the hashes the body named, the ticks may name pre-rebase commits.
-let ticksUnconfirmed = false;
-if (tickLines && pr.deslopCommit && pr.coldReadCommit) {
-  ticks = { deslop: pr.deslopCommit, coldRead: pr.coldReadCommit };
-} else if (tickLines) {
-  ticksUnconfirmed = true;
-}
 
-const docRuleLine = `The doc rule, which decides which files count as doc or skill files: ${scan.docRule}`;
-
-/**
- * Keeps the doc ticks true after a later push. A doc file that no cold reader
- * has read gets the whole doc check, and both ticks move to that check's
- * commits. A doc file the run has read gets a deslop again, and the Deslop
- * tick moves to that commit. A rebase rewrote every commit, so both ticks
- * move to their copies. A doc file the push deleted has no text left to read
- * or deslop, so it gets neither and moves no tick. Returns `{ stop }` with
- * the run's result, or `{ pushed }`.
- */
-async function followDocChanges(docFilesChanged, rebased, tag, docFilesDeleted) {
-  // An agent can list a file it deleted as changed, and a cold reader of a
-  // missing file returns no report.
-  const deleted = new Set(docFilesDeleted || []);
-  const paths = (docFilesChanged || []).filter((path) => !deleted.has(path));
-  const halt = (status, reason) => ({ stop: { status, stage: 'doc-check', branch, worktree, pr: pr.url, reason, ...extras() } });
-  if (paths.length > 0 && !docSkillsFound)
-    return halt('blocked', 'a later commit changes doc files, but the scout found no deslop or cold-read skill');
-  const known = new Map(scan.docFiles.map((f) => [f.path, f]));
-  const changed = paths.map(
-    (path) => known.get(path) || { path, kind: path.includes('/skills/') ? 'skill' : 'doc', sections: ['the whole file'] },
-  );
-  let moved = false;
-  // A record from a deletion-only branch read no text, so it lists no file.
-  const read = new Set(docCheck ? docCheck.files : []);
-  const unread = changed.filter((f) => !read.has(f.path));
-  const reread = changed.filter((f) => read.has(f.path));
-  // Each later deslop diffs from the last deslop before this push.
-  const since = ticks ? ticks.deslop : null;
-  if (unread.length > 0) {
-    log(`${tag}: ${unread.length} doc file(s) changed that no cold reader has read, running the doc check on them`);
-    const result = await runDocCheck({ ...scan, docFiles: unread }, `${tag}-`, true);
-    if (result.stop) return { stop: { ...result.stop, pr: pr.url, ...extras() } };
-    const earlier = docCheck || { files: [], stillDiffer: [], openItems: [] };
-    docCheck = {
-      files: [...earlier.files, ...result.docCheck.files],
-      // The Cold read tick names the newest commit a cold reader read: the
-      // one commit that holds every file the run has read.
-      ticks: result.docCheck.ticks,
-      stillDiffer: [...earlier.stillDiffer, ...result.docCheck.stillDiffer],
-      openItems: [...earlier.openItems, ...result.docCheck.openItems],
-    };
-    ticks = docCheck.ticks;
-    moved = true;
-  }
-  if (reread.length > 0) {
-    log(`${tag}: ${reread.length} doc file(s) changed after their cold read, deslopping them again`);
-    // Each agent pushes before the next starts.
-    const groups = groupDocFiles(reread);
-    for (let i = 0; i < groups.length; i++) {
-      const label = groups.length === 1 ? `deslop-${tag}` : `deslop-${tag}-group-${i + 1}`;
-      const commit = await deslopLaterChanges(scan, groups[i], since, label);
-      if (!commit) return halt('failed', 'the deslop agent died or was skipped');
-      if (commit.blockedReason) return halt('blocked', commit.blockedReason);
-      ticks = moveDeslopTick(ticks, commit.head);
-      moved = true;
-    }
-  }
-  if (tickLinesOn() && (moved || rebased || ticksUnconfirmed)) {
-    const updated = await retick(pr.number, prRepo, ticks, rebased || ticksUnconfirmed, `retick-${tag}`);
-    if (!updated) return halt('failed', 'retick agent died or was skipped');
-    ticks = { deslop: updated.deslopCommit, coldRead: updated.coldReadCommit };
-    ticksUnconfirmed = false;
-  }
-  return { pushed: moved };
-}
-
-/** Records the latest publish of the verify report, whoever made it. */
-function recordPublish(published, who) {
-  if (published && published.ok) {
-    verifyPublish = { ok: true };
-    log(`Verify report published to ${pr.url}`);
-  } else {
-    const reason = published ? published.reason || `${who} gave no reason` : `${who} died or was skipped`;
-    verifyPublish = { ok: false, reason };
-    log(`Verify report not published (${reason}); carrying on to CI`);
-  }
-}
-
-/**
- * Publishes the verify report with one agent. A failed publish never stops
- * the run: the caller can publish by hand, and CI still runs.
- */
+/** Publishes the verify report. A failed publish never stops the run: the caller can publish by hand. */
 async function publishReport(label, phaseTitle) {
   const published = await agent(
-    `Publish the verify report for PR #${pr.number} in ${prRepo}, from the worktree at ${scan.worktreePath}. Load the repo's verify skill at ${scan.verifySkill}, and publish the report as that skill says. The agent that built the change has already verified it and recorded the verdicts, so publish what is recorded. Publish whatever the skill says to publish, an empty report included: a change can have nothing to verify.
+    `Publish the verify report for PR #${pr.number} in ${prRepo}, from the worktree at ${scan.worktreePath}. Load the repo's verify skill at ${scan.verifySkill}, and publish the report as that skill says. The agent that built the change has verified it and recorded the verdicts, so publish what is recorded, an empty report included.
 
-When the verify skill marks a recorded verdict stale, such as after a rebase rewrote the commits, check again only those features as the skill says, record their verdicts, then publish. Verify nothing else. Change no file in the repo beyond what that check records, and commit and push nothing. Run each command from inside the worktree, and pass \`-R ${prRepo}\` to every \`gh\` command. Never print a token or a secret.
+When the skill marks a recorded verdict stale, such as after a rebase rewrote the commits, check again only those features as the skill says, record their verdicts, then publish. Verify nothing else, and commit and push nothing. Run each command from inside the worktree, and pass \`-R ${prRepo}\` to every \`gh\` command. Never print a token or a secret.
 
-Return ok=true once the report is published as the skill says, however few verdicts it holds. Return ok=false, with what stopped you in reason, only when the skill's publish command fails, or when you can't check a stale verdict again.${notes()}`,
+Return ok=true once the report is published. Return ok=false, with what stopped you in reason, only when the skill's publish command fails, or when you can't check a stale verdict again.${notes()}`,
     { label, model: 'sonnet', schema: PUBLISH_SCHEMA, phase: phaseTitle },
   );
   recordPublish(published, 'the publish agent');
 }
 
-// The report needs an open PR, so it is published here, before the first CI
-// watch.
-if (scan.verifySkill) await publishReport('publish-verify', 'Open PR');
-
-// The open-PR agent didn't confirm the hashes it ticked, so check them now.
-if (ticksUnconfirmed) {
-  const confirmed = await followDocChanges([], true, 'open-pr');
-  if (confirmed.stop) return confirmed.stop;
+/** Records the latest publish of the verify report, whoever made it. */
+function recordPublish(published, who) {
+  if (published && published.ok) {
+    outcome.verifyPublish = { ok: true };
+    log(`Verify report published to ${pr.url}`);
+    return;
+  }
+  const reason = published ? published.reason || `${who} gave no reason` : `${who} died or was skipped`;
+  outcome.verifyPublish = { ok: false, reason };
+  log(`Verify report not published (${reason}); carrying on to CI`);
 }
 
-const watched = await watchUntilGreen();
-if (watched.stop) return watched.stop;
+/** Sets the PR body's Checks lines from git, after a later push. Returns `{ stop }` or `{}`. */
+async function retick(label) {
+  const ticked = await agent(
+    `Update the Checks lines of PR #${pr.number} in ${prRepo}. Pass \`-R ${prRepo}\` to every \`gh\` command. Read the live body with \`gh pr view ${pr.number} -R ${prRepo} --json body -q .body\`, and change only its Checks section. ${tickRule(scan)}
+Replace the existing Deslop and Cold read lines in place, and add a line the rule gives that the body lacks. Leave every other line as it is, the published verify report included. Hold the body in a file made with \`mktemp\`, and write it with \`gh pr edit ${pr.number} -R ${prRepo} --body-file <file>\`.${notes()}`,
+    { label, model: 'haiku', effort: 'low', schema: TICK_SCHEMA, phase: 'Watch CI' },
+  );
+  if (!ticked) return { stop: stop('failed', 'watch-ci', 'the retick agent died or was skipped', { pr: pr.url }) };
+  if (!ticked.ticked) return { stop: stop('blocked', 'watch-ci', ticked.reason || 'the retick agent gave no reason', { pr: pr.url }) };
+  return {};
+}
+
+// The report needs an open PR, so it is published here, before the first CI watch.
+if (scan.verifySkill) await publishReport('publish-verify', 'Open PR');
+
+phase('Watch CI');
+enterStage('watch-ci');
+const verifyRules = scan.verifySkill
+  ? `
+
+The repo has a verify skill at ${scan.verifySkill}. ${RECHECK_RULE} After your push, publish the verify report again as the skill says. When a failing check comes from the repo's verify setup, read the skill, verify what the check names, and publish the report as the skill says; push nothing unless code changed. Return verifyPublish for your last publish.`
+  : '';
+const deslopRule = scan.deslopSkillDir
+  ? ` Deslop only the lines you changed in them, yourself, as "Text you wrote" in ${scan.deslopSkillDir}/SKILL.md says, before you commit them.`
+  : '';
+const docRules = `
+
+The doc rule decides which files count as doc or skill files: ${scan.docRule}. When your commits change one, run no cold read: the PR had its one cold read.${deslopRule} Return docsChanged=true when your commits change or delete a doc or skill file.`;
+for (let fixes = 0; ; fixes++) {
+  const ci = await agent(
+    `Watch CI for PR #${pr.number} in ${prRepo} until every check completes. Pass \`-R ${prRepo}\` to every \`gh\` command: your shell may start in another repo's folder.
+
+1. Run \`gh pr checks ${pr.number} -R ${prRepo} --watch --interval 60\`, with a 600000 ms timeout on the command. When it times out with checks still pending, run it again, until it exits on its own.
+2. When it reports no checks at all: when \`${worktree}/.github/workflows\` holds no workflow file, the repo has no CI, so return conclusion=green. Otherwise run \`gh pr view ${pr.number} -R ${prRepo} --json mergeable\`. When it is CONFLICTING, return conclusion=red with one failure whose check is "merge-conflict". Otherwise the checks haven't started: wait for them with \`for i in $(seq 20); do [ -n "$(gh pr checks ${pr.number} -R ${prRepo} 2>/dev/null)" ] && break; sleep 30; done\`, which stops once any check is listed, pending or not, then go back to step 1. When the loop ends with still no checks, return conclusion=no-checks.
+3. When every check has completed and passed, return conclusion=green with no failures. When any failed, read its log (\`gh run view <run-id> -R ${prRepo} --log-failed\`, with the run IDs from \`gh run list -R ${prRepo} --branch ${branch}\`), and return one failure per failing check, with the decisive log lines. Fix nothing.${notes()}`,
+    { label: `watch-ci-${fixes + 1}`, model: 'haiku', effort: 'low', schema: CI_SCHEMA, phase: 'Watch CI' },
+  );
+  if (!ci) return stop('failed', 'watch-ci', 'the CI watcher died or was skipped', { pr: pr.url });
+  if (ci.conclusion === 'green') break;
+  if (ci.conclusion === 'no-checks') return stop('blocked', 'watch-ci', 'no CI check started for the PR within 10 minutes', { pr: pr.url });
+  if (fixes >= MAX_CI_FIXES) {
+    return stop('ci-failed', 'watch-ci', `CI still red after ${MAX_CI_FIXES} fixes`, { pr: pr.url, failures: ci.failures });
+  }
+
+  log(`CI red (${ci.failures.map((f) => f.check).join(', ')}): sending the fixer, fix ${fixes + 1} of ${MAX_CI_FIXES}`);
+  const fix = await runBuilder(
+    `CI is failing on PR #${pr.number} in ${prRepo} (branch ${branch}, worktree at ${worktree}). Pass \`-R ${prRepo}\` to every \`gh\` command, such as \`gh run view <run-id> -R ${prRepo} --log-failed\`: your shell may start in another repo's folder. Find the cause of each failure below and fix it, reproducing it locally first where you can:
+${REPO_RULES}
+${JSON.stringify(ci.failures, null, 2)}
+
+When a failure's check is "merge-conflict", the branch has fallen behind ${base}: run \`git -C ${worktree} fetch origin\`, rebase onto origin/${base}, resolve conflicts faithfully to both sides' intent, reinstall dependencies in the worktree when their manifests changed, and push with \`--force-with-lease\`, which is allowed for this case only. Return resolvedConflicts=true when you resolved conflicts by hand.
+
+For every other failure, commit the fixes and push to the branch without force. When the only fix you find would work against the repo's vision, push nothing for it: return status=blocked with the conflict, quoting the vision's line.${verifyRules}${docRules}${notes()}`,
+    { label: `fix-ci-${fixes + 1}`, schema: CI_FIX_SCHEMA, phase: 'Watch CI' },
+  );
+  if (!fix) return stop('failed', 'watch-ci', 'the CI fixer died or was skipped', { pr: pr.url, failures: ci.failures });
+  if (fix.status === 'blocked') return stop('blocked', 'watch-ci', fix.blockedReason, { pr: pr.url, failures: ci.failures });
+  log(`CI fix ${fixes + 1}: ${fix.summary}`);
+  if (fix.resolvedConflicts) outcome.rebaseConflicts = true;
+  if (scan.verifySkill) {
+    recordPublish(fix.verifyPublish || { ok: false, reason: 'the CI fixer did not say whether it published the report' }, 'the CI fixer');
+  }
+  const rebased = ci.failures.some((f) => f.check === 'merge-conflict');
+  if (scan.checkLines && scan.deslopSkillDir && (fix.docsChanged || (rebased && hasDocs))) {
+    const reticked = await retick(`retick-${fixes + 1}`);
+    if (reticked.stop) return reticked.stop;
+  }
+}
 
 return {
   status: 'ready',
@@ -1192,114 +954,5 @@ return {
   branch,
   worktree,
   summary: impl.summary,
-  rebaseConflicts,
-  ...extras(),
+  ...outcome,
 };
-
-/**
- * Watches CI and sends a fixer until it is green, for at most MAX_FIX_ROUNDS
- * fixes in the whole run. Every check counts the same way.
- */
-async function watchUntilGreen() {
-// The fix budget counts fixes, so a green watch spends none of it.
-let fixes = 0;
-phase('Watch CI');
-enterStage('watch-ci');
-// In a repo with a verify skill, the fixer keeps the verdicts and the report current.
-const verifyRules = scan.verifySkill
-  ? `
-
-The repo has a verify skill at ${scan.verifySkill}. After a fix changes code, load it, and ${RECHECK}. After your push, publish the verify report again as the skill says.
-
-When a failing check comes from the repo's verify setup, read the verify skill, verify what the check names as the skill says, and publish the report as the skill says. Push nothing unless code changed.
-
-Return verifyPublish for your last publish: ok=true once the report is published, or ok=false with what stopped you in reason.`
-  : '';
-for (let round = 0; ; round++) {
-  const ci = await agent(
-    `Watch CI for PR #${pr.number} in ${prRepo} until every check completes. Pass \`-R ${prRepo}\` to every \`gh\` command: your shell may start in another repo's folder. Run \`gh pr checks ${pr.number} -R ${prRepo} --watch\` with a 600000ms timeout; if the command times out while checks are still pending, simply run it again — loop until it exits on its own.
-
-If \`gh pr checks\` reports no checks at all (it can exit immediately), do NOT assume green: run \`gh pr view ${pr.number} -R ${prRepo} --json mergeable,mergeStateStatus\`. If the PR is CONFLICTING, return conclusion=red with a single failures entry using check "merge-conflict" and what gh reported as the summary. If it is mergeable and checks simply have not started yet, wait briefly and watch again. If the repo has no CI at all, return conclusion=green.
-
-When all checks have completed: if everything passed, return conclusion=green with an empty failures array. If anything failed, pull the failing logs (\`gh run view <run-id> -R ${prRepo} --log-failed\`, run ids via \`gh pr checks ${pr.number} -R ${prRepo}\` / \`gh run list -R ${prRepo} --branch ${branch}\`) and return one failures entry per failing check with the decisive log lines as the excerpt. Do not attempt any fixes.${notes()}`,
-    {
-      label: `watch-ci-${round + 1}`,
-      model: 'haiku',
-      effort: 'low',
-      schema: CI_SCHEMA,
-      phase: 'Watch CI',
-    },
-  );
-  if (!ci)
-    return { stop: {
-      status: 'failed',
-      stage: 'watch-ci',
-      branch,
-      worktree,
-      pr: pr.url,
-      reason: 'CI watcher died or was skipped',
-      ...extras(),
-    } };
-
-  if (ci.conclusion === 'green') return {};
-  if (fixes >= MAX_FIX_ROUNDS) {
-    return { stop: {
-      status: 'ci-failed',
-      pr: pr.url,
-      branch,
-      worktree,
-      reason: `CI still red after ${MAX_FIX_ROUNDS} fix rounds`,
-      failures: ci.failures,
-      rebaseConflicts,
-      ...extras(),
-    } };
-  }
-
-  log(
-    `CI red (${ci.failures.map((f) => f.check).join(', ')}), dispatching fixer (round ${round + 1})`,
-  );
-  const fix = await runBuilder(
-    `CI is failing on PR #${pr.number} in ${prRepo} (branch ${branch}, worktree at ${worktree}). Pass \`-R ${prRepo}\` to every \`gh\` command, such as \`gh run view <run-id> -R ${prRepo} --log-failed\`: your shell may start in another repo's folder. Diagnose and fix these failures — reproduce locally where possible before changing code, and fix causes, not symptoms:
-${REPO_RULES}
-${JSON.stringify(ci.failures, null, 2)}
-
-If a failure's check is "merge-conflict", the branch has fallen behind ${base}: \`git -C ${worktree} fetch origin\`, rebase onto origin/${base}, resolve conflicts faithfully to both sides' intent (reinstall dependencies in the worktree if their manifests changed), push with \`--force-with-lease\` — that flag is allowed for this case ONLY — and return resolvedConflicts=true if you resolved conflicts by hand.
-
-For every other failure, commit the fixes (hooks must pass) and push to the existing branch without force.${verifyRules}
-
-${DOC_CHECK_AFTER_FIX}
-
-${docRuleLine}
-Return docFilesChanged for your commits: list only the files that still exist after them, and never one you deleted. Return each doc or skill file your commits deleted in docFilesDeleted.${notes()}`,
-    {
-      label: `fix-ci-${round + 1}`,
-      schema: CI_FIX_SCHEMA,
-      phase: 'Watch CI',
-    },
-  );
-  if (!fix || fix.status === 'blocked') {
-    return { stop: {
-      status: 'blocked',
-      stage: 'ci-fix',
-      branch,
-      worktree,
-      pr: pr.url,
-      reason: fix ? fix.blockedReason : 'CI fixer died or was skipped',
-      failures: ci.failures,
-      rebaseConflicts,
-      ...extras(),
-    } };
-  }
-  fixes += 1;
-  if (fix.resolvedConflicts) rebaseConflicts = true;
-  // The fixer published after its push, so its outcome replaces the earlier one.
-  if (scan.verifySkill) {
-    recordPublish(fix.verifyPublish || { ok: false, reason: 'the CI fixer did not say whether it published the report' }, 'the CI fixer');
-  }
-  const rebased = ci.failures.some((f) => f.check === 'merge-conflict');
-  const followed = await followDocChanges(fix.docFilesChanged, rebased, `ci-${round + 1}`, fix.docFilesDeleted);
-  if (followed.stop) return { stop: { ...followed.stop, rebaseConflicts } };
-  // A doc commit after the fixer's publish leaves the report a commit behind.
-  if (followed.pushed && scan.verifySkill) await publishReport(`publish-verify-ci-${round + 1}`, 'Watch CI');
-}
-}
