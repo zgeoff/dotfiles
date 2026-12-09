@@ -488,7 +488,7 @@ function codexBuilderPrompt(prompt, schema) {
 
 5. Wait for Codex to finish. A build takes from a few minutes to over an hour, and returning early loses the whole step. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
 
-   \`timeout 570 caffeinate -w <process ID>; test -f <scratch>/exit-code && echo DONE || echo RUNNING\`
+   \`timeout 570 sh -c 'while kill -0 <process ID> 2>/dev/null; do sleep 5; done'; test -f <scratch>/exit-code && echo DONE || echo RUNNING\`
 
    Never return while it prints RUNNING, and never start Codex with the Bash tool's own background option. Then read the exit code from \`<scratch>/exit-code\`.
 6. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves \`reply.json\` empty or not valid JSON, return status=blocked with a blockedReason that starts "Codex builder failed:" and gives the exit code and the last error line of \`codex.log\`, with summary "Codex did not finish the step" and every other required field empty. Leave the scratch folder in place, and name it in the blockedReason, so the caller can read \`codex.log\`.
@@ -538,7 +538,7 @@ async function runReviewer(model, promptFile, soDir, schema, label) {
 
 3. Wait for Codex to finish. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
 
-   \`timeout 570 caffeinate -w <process ID>; test -f ${replyFile}.exit && echo DONE || echo RUNNING\`
+   \`timeout 570 sh -c 'while kill -0 <process ID> 2>/dev/null; do sleep 5; done'; test -f ${replyFile}.exit && echo DONE || echo RUNNING\`
 
    Never return while it prints RUNNING. Never use the Bash tool's own background option or a monitor: when your turn ends, the run takes it as your answer. Then read the exit code from \`${replyFile}.exit\`.
 4. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves the reply file empty, return ran=false with the reason.
