@@ -1,6 +1,6 @@
 # Args
 
-Read this before you pass the `build-feature` workflow any arg beyond `plan`. The table in [Call it](../SKILL.md#call-it) gives each arg's type and default.
+For each arg's type and default, see the table in [Call it](../SKILL.md#call-it).
 
 - **`branch`.** The run makes the worktree at `.worktrees/<branch>`, or reuses it. Keep the ticket ID out of the name: some trackers, such as Linear, close a ticket when a merged PR's branch carries its ID.
 - **`base`.** The run starts the branch from `base`, rebases onto it before each push, and opens the PR against it. Set it for a stacked PR.
