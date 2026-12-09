@@ -79,7 +79,7 @@ Then act on each of these fields:
 - `docCheck` is null when the run read no doc. Otherwise `differencesFixed` lists what the cold read found and the run fixed: report them, and fix nothing again. Bring each item in `openItems` to the user.
 - `verifyPublish` is null when the repo has no verify skill. When `ok` is false, publish the verify report yourself, as that skill says, then watch CI.
 - `rebaseConflicts` is true when an agent resolved rebase conflicts by hand. Read the resolution before you hand off.
-- `botUnanswered` lists each finding a review bot left on the PR that the run couldn't answer. Answer each one in its thread. Then read the PR for bot findings posted after the run ended, and answer those too.
+- `botUnanswered` lists each finding a review bot left on the PR that the run couldn't answer. Answer each one as the Bot review bullet says: fix the valid ones and push, then watch CI. Then read the PR for bot findings posted after the run ended, and answer those too.
 
 The branch and the worktree stay in place after every result. Remove them once the PR merges.
 
