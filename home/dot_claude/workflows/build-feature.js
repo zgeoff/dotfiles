@@ -484,7 +484,7 @@ function codexBuilderPrompt(prompt, schema) {
 3. Make a scratch folder outside the repo with \`mktemp -d\`. Write the step's prompt, the text between the PROMPT markers below, to \`prompt.md\` in it, byte for byte. Write the schema, the JSON between the SCHEMA markers, to \`schema.json\` in it.
 4. From the repo root, start Codex detached with this command, in the foreground. It returns at once and prints Codex's process ID. Put in the absolute repo root, the scratch folder and the model:
 
-   \`nohup sh -c 'timeout ${CODEX_BUILD_TIMEOUT_SECONDS} codex exec -C <repo root> -s workspace-write -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json - < <scratch>/prompt.md > <scratch>/codex.log 2>&1; echo $? > <scratch>/exit-code' > /dev/null 2>&1 & echo $!\`
+   \`nohup sh -c 'timeout -k 60 ${CODEX_BUILD_TIMEOUT_SECONDS} codex exec -C <repo root> -s workspace-write -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json - < <scratch>/prompt.md > <scratch>/codex.log 2>&1; echo $? > <scratch>/exit-code' > /dev/null 2>&1 & echo $!\`
 
 5. Wait for Codex to finish. A build takes from a few minutes to over an hour, and returning early loses the whole step. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
 
@@ -534,7 +534,7 @@ async function runReviewer(model, promptFile, soDir, schema, label) {
 1. ${codexModelLine(model)} When it is empty, return ran=false with failureReason "no Codex model in the ${model} family".
 2. From the worktree root, ${worktree}, take the Codex command in ${soDir}/references/commands.md as written, with that model in \`-c model=\`, the prompt file ${promptFile} and the reply file ${replyFile}. Start it detached with this command, in the foreground. It returns at once and prints Codex's process ID:
 
-   \`nohup sh -c 'timeout ${REVIEW_TIMEOUT_SECONDS} <the Codex command> > ${replyFile}.log 2>&1; echo $? > ${replyFile}.exit' > /dev/null 2>&1 & echo $!\`
+   \`rm -f ${replyFile} ${replyFile}.exit ${replyFile}.log; nohup sh -c 'timeout -k 60 ${REVIEW_TIMEOUT_SECONDS} <the Codex command> > ${replyFile}.log 2>&1; echo $? > ${replyFile}.exit' > /dev/null 2>&1 & echo $!\`
 
 3. Wait for Codex to finish. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
 
