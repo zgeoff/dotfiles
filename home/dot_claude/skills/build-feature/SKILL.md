@@ -68,7 +68,7 @@ Read the run's `status`, then act on it:
 | --- | --- |
 | `ready` | Hand the user the PR link. The PR is open and CI is green. |
 | `review-blocked` | A finding stayed open after the re-check, and the run opened no PR. Fix each finding in `outstandingFindings` in the worktree. Then open the PR, or push to the `prNumber` PR and mark it ready, and watch CI until it is green. |
-| `ci-failed` | CI stayed red after 2 fixes. Fix each check in `failures` in this PR, in the worktree, push, and watch CI until it is green. The run never reached the bot review, so once CI is green, also answer the open bot threads as the Bot review bullet says. |
+| `ci-failed` | CI stayed red after 2 fixes. Fix each check in `failures` in this PR, in the worktree, push, and watch CI until it is green. The run never reached the bot review, so once CI is green, also answer the open bot threads, following the [Bot review](#what-the-run-does) bullet. |
 | `blocked` | An agent finished and gave its reason in `reason`. Fix the cause, then [resume the run](./references/resume.md). |
 | `failed` | An agent in `stage` died. [Resume the run](./references/resume.md): the resume runs that agent again. When it dies again, tell the user. |
 
@@ -79,7 +79,7 @@ Then act on each of these fields:
 - `docCheck` is null when the run read no doc. Otherwise `differencesFixed` lists what the cold read found and the run fixed: report them, and fix nothing again. Bring each item in `openItems` to the user.
 - `verifyPublish` is null when the repo has no verify skill. When `ok` is false, publish the verify report yourself, as that skill says, then watch CI.
 - `rebaseConflicts` is true when an agent resolved rebase conflicts by hand. Read the resolution before you hand off.
-- `botUnanswered` lists each finding a review bot left on the PR that the run couldn't answer. Answer each one as the Bot review bullet says: fix the valid ones and push, then watch CI. Then read the PR for bot findings posted after the run ended, and answer those too.
+- `botUnanswered` lists each finding a review bot left on the PR that the run couldn't answer. Answer each one, following the [Bot review](#what-the-run-does) bullet: fix the valid ones and push, then watch CI. Then read the PR for bot findings posted after the run ended, and answer those too.
 
 The branch and the worktree stay in place after every result. Remove them once the PR merges.
 
