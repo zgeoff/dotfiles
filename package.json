@@ -9,7 +9,7 @@
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
-    "@zgeoff/chex": "0.8.8",
+    "@zgeoff/chex": "0.10.0",
     "@zgeoff/diet": "0.3.10",
     "lefthook": "2.2.4"
   }
