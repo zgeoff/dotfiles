@@ -265,7 +265,9 @@ describe('build-feature review', () => {
     const run = await dryRun();
     const prompt = run.prompt('review');
     expect(prompt).toContain('/skills/second-opinion/references/commands.md');
-    expect(prompt).toContain('timeout 900');
+    expect(prompt).toContain('timeout -k 60 900');
+    expect(prompt).toContain('while kill -0');
+    expect(prompt).toContain(`rm -f ${reviewPrep.promptFile.replace('.md', '-sol-reply.md')}`);
     expect(prompt).toContain(reviewPrep.promptFile);
   });
 

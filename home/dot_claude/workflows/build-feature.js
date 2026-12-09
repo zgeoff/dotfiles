@@ -484,11 +484,11 @@ function codexBuilderPrompt(prompt, schema) {
 3. Make a scratch folder outside the repo with \`mktemp -d\`. Write the step's prompt, the text between the PROMPT markers below, to \`prompt.md\` in it, byte for byte. Write the schema, the JSON between the SCHEMA markers, to \`schema.json\` in it.
 4. From the repo root, start Codex detached with this command, in the foreground. It returns at once and prints Codex's process ID. Put in the absolute repo root, the scratch folder and the model:
 
-   \`nohup sh -c 'timeout ${CODEX_BUILD_TIMEOUT_SECONDS} codex exec -C <repo root> -s workspace-write -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json - < <scratch>/prompt.md > <scratch>/codex.log 2>&1; echo $? > <scratch>/exit-code' > /dev/null 2>&1 & echo $!\`
+   \`nohup sh -c 'timeout -k 60 ${CODEX_BUILD_TIMEOUT_SECONDS} codex exec -C <repo root> -s workspace-write -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json - < <scratch>/prompt.md > <scratch>/codex.log 2>&1; echo $? > <scratch>/exit-code' > /dev/null 2>&1 & echo $!\`
 
 5. Wait for Codex to finish. A build takes from a few minutes to over an hour, and returning early loses the whole step. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
 
-   \`timeout 570 caffeinate -w <process ID>; test -f <scratch>/exit-code && echo DONE || echo RUNNING\`
+   \`timeout 570 sh -c 'while kill -0 <process ID> 2>/dev/null; do sleep 5; done'; test -f <scratch>/exit-code && echo DONE || echo RUNNING\`
 
    Never return while it prints RUNNING, and never start Codex with the Bash tool's own background option. Then read the exit code from \`<scratch>/exit-code\`.
 6. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves \`reply.json\` empty or not valid JSON, return status=blocked with a blockedReason that starts "Codex builder failed:" and gives the exit code and the last error line of \`codex.log\`, with summary "Codex did not finish the step" and every other required field empty. Leave the scratch folder in place, and name it in the blockedReason, so the caller can read \`codex.log\`.
@@ -532,9 +532,17 @@ async function runReviewer(model, promptFile, soDir, schema, label) {
     `Get a Codex reply to the prompt in ${promptFile}, and return it. Do not review the code yourself, and change no file.
 
 1. ${codexModelLine(model)} When it is empty, return ran=false with failureReason "no Codex model in the ${model} family".
-2. From the worktree root, ${worktree}, run the Codex command in ${soDir}/references/commands.md as written, with that model in \`-c model=\`, the prompt file ${promptFile} and the reply file ${replyFile}, wrapped in \`timeout ${REVIEW_TIMEOUT_SECONDS}\`. Run it in the background and wait for it to exit.
-3. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves the reply file empty, return ran=false with the reason.
-4. Otherwise return ran=true and the model ID, and put the reply into your result's fields, keeping the reply's own words. Never add, drop, merge or judge a finding.${notes()}`,
+2. From the worktree root, ${worktree}, take the Codex command in ${soDir}/references/commands.md as written, with that model in \`-c model=\`, the prompt file ${promptFile} and the reply file ${replyFile}. Start it detached with this command, in the foreground. It returns at once and prints Codex's process ID:
+
+   \`rm -f ${replyFile} ${replyFile}.exit ${replyFile}.log; nohup sh -c 'timeout -k 60 ${REVIEW_TIMEOUT_SECONDS} <the Codex command> > ${replyFile}.log 2>&1; echo $? > ${replyFile}.exit' > /dev/null 2>&1 & echo $!\`
+
+3. Wait for Codex to finish. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
+
+   \`timeout 570 sh -c 'while kill -0 <process ID> 2>/dev/null; do sleep 5; done'; test -f ${replyFile}.exit && echo DONE || echo RUNNING\`
+
+   Never return while it prints RUNNING. Never use the Bash tool's own background option or a monitor: when your turn ends, the run takes it as your answer. Then read the exit code from \`${replyFile}.exit\`.
+4. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves the reply file empty, return ran=false with the reason.
+5. Otherwise return ran=true and the model ID, and put the reply into your result's fields, keeping the reply's own words. Never add, drop, merge or judge a finding.${notes()}`,
     { label, model: 'haiku', schema: codexRunSchema(schema), phase: 'Review' },
   );
   if (!run) return { ran: false, model, reason: 'the agent that runs Codex died or was skipped' };
