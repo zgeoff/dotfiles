@@ -7,7 +7,7 @@ description: Runs the build-feature workflow, which takes an agreed plan to a CI
 
 Run the `build-feature` workflow to take an agreed plan to a CI-green PR. The run can't stop to ask you anything, so its agents guess each decision the plan leaves out.
 
-Hand the user the PR link, or the run's `status` and what you did about it, with the risks the review accepted. You're done when the PR is open with green CI, or when a row of the [result table](#act-on-the-result) tells you to hand the failure to the user and you have.
+Hand the user the PR link, or the run's `status` and what you did about it, with the risks the review accepted. You're done when the PR is open with green CI and each thread in `botUnanswered` has an answer, or when a row of the [result table](#act-on-the-result) tells you to hand the failure to the user and you have.
 
 ## Key rules
 
@@ -58,7 +58,7 @@ Pass a Claude model, a model family the `codex` CLI runs, or a `codex` model ID 
 - **Review.** The review model answers second-opinion's code-review template, filled with the repo's rules, the engineering principles and the plan's accepted risks. The builder model fixes each defect it reproduces, accepts each risk that passes the risk test, and cuts or answers anything unneeded. The review model re-checks the fix diff once.
 - **Doc check.** A fresh reader cold-reads each group of up to 20 changed docs, and one more agent fixes what it found, deslops and commits. That is the PR's one cold read: the CI fixer deslops its own doc lines and gets no second read. The run takes the Deslop and Cold read hashes from `git log` after each push.
 - **Verify.** In a repo with a verify skill, the builder verifies its change, and the run publishes the report once the PR is open.
-- **Bot review.** Once CI is green, the run collects the open review threads that bots, such as a code review service, left on the PR. The builder model checks each finding against the code, fixes the valid ones, and answers each thread as the finding asks. After each push, the run watches CI again, for at most 2 rounds. The run never asks a bot to review again.
+- **Bot review.** Once CI is green, the run collects the open review threads that bots, such as a code review service, left on the PR. The builder model checks each finding against the code, fixes the valid ones, and replies in each thread. When a finding lists the replies it accepts, such as `fixed` or `not-a-defect`, the reply starts with one of them; otherwise it starts with `**Claude:**`. A bot that posts after this stage gets no answer from the run. After each push, the run watches CI again, for at most 2 rounds. The run never asks a bot to review again.
 
 ## Act on the result
 
@@ -79,7 +79,7 @@ Then act on each of these fields:
 - `docCheck` is null when the run read no doc. Otherwise `differencesFixed` lists what the cold read found and the run fixed: report them, and fix nothing again. Bring each item in `openItems` to the user.
 - `verifyPublish` is null when the repo has no verify skill. When `ok` is false, publish the verify report yourself, as that skill says, then watch CI.
 - `rebaseConflicts` is true when an agent resolved rebase conflicts by hand. Read the resolution before you hand off.
-- `botUnanswered` lists each finding a review bot left on the PR that the run couldn't answer. Answer each one in its thread.
+- `botUnanswered` lists each finding a review bot left on the PR that the run couldn't answer. Answer each one in its thread. Then read the PR for bot findings posted after the run ended, and answer those too.
 
 The branch and the worktree stay in place after every result. Remove them once the PR merges.
 
@@ -88,4 +88,4 @@ The branch and the worktree stay in place after every result. Remove them once t
 - A workflow run by name loads from a copy taken when the session started. After you edit `build-feature.js` in a session, run it with `scriptPath`.
 - The permission classifier blocks the run's own edits to `.github/workflows/*`. When a fix needs a CI change, the run ends `blocked`: ask the user to approve the exact edit, make it yourself, then resume.
 
-**Reply:** the PR link, or the `status` and what you did about it, plus each accepted risk.
+**Reply:** the PR link, or the `status` and what you did about it, plus each accepted risk and each bot finding you answered by hand.
