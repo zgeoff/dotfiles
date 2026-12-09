@@ -68,7 +68,7 @@ Read the run's `status`, then act on it:
 | --- | --- |
 | `ready` | Hand the user the PR link. The PR is open and CI is green. |
 | `review-blocked` | A finding stayed open after the re-check, and the run opened no PR. Fix each finding in `outstandingFindings` in the worktree. Then open the PR, or push to the `prNumber` PR and mark it ready, and watch CI until it is green. |
-| `ci-failed` | CI stayed red after 2 fixes. Fix each check in `failures` in this PR, in the worktree, push, and watch CI until it is green. |
+| `ci-failed` | CI stayed red after 2 fixes. Fix each check in `failures` in this PR, in the worktree, push, and watch CI until it is green. The run never reached the bot review, so once CI is green, also answer the open bot threads as the Bot review bullet says. |
 | `blocked` | An agent finished and gave its reason in `reason`. Fix the cause, then [resume the run](./references/resume.md). |
 | `failed` | An agent in `stage` died. [Resume the run](./references/resume.md): the resume runs that agent again. When it dies again, tell the user. |
 
