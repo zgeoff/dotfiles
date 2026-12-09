@@ -5,29 +5,31 @@ description: Runs the build-feature workflow, which takes an agreed plan to a CI
 
 # Build a feature
 
-Run the `build-feature` workflow to take an agreed plan to a CI-green PR. The run can't stop to ask you anything, so its agents guess each decision the plan leaves out.
+Run the `build-feature` workflow to take an agreed plan to a CI-green PR. The run's builder agent writes the code, and its reviewer agent reviews it. The run can't stop to ask you anything, so its agents guess each decision the plan leaves out.
 
-Hand the user the PR link, or the run's `status` and what you did about it, with the risks the review accepted. You're done when the PR is open with green CI, or when a row of the [result table](#act-on-the-result) tells you to hand the failure to the user and you have.
+Hand the user the PR link or the run's `status`, with what the Reply line lists. You're done when the PR is open with green CI and you've answered every bot finding, or when the run ended `failed` twice in one stage and you've told the user.
 
 ## Key rules
 
 - [Before you run it](#before-you-run-it): agree the plan, give it an "Accepted risks" section, check that git can sign, and run one PR at a time.
-- [Call it](#call-it): pass the plan and the branch; name a model only when the user names one.
-- [What the run does](#what-the-run-does): one review with one re-check, one cold read per PR, and up to 2 CI fixes.
-- [Act on the result](#act-on-the-result): fix what is left in the same PR, and tell the user what the review accepted.
+- [Call it](#call-it): pass the plan and the branch, and a model only when the user names one.
+- [What the run does](#what-the-run-does): one review with one re-check, one cold read per PR, up to 2 CI fixes, and up to 2 rounds of answers to bot findings.
+- [Act on the result](#act-on-the-result): fix what is left in the same PR, and tell the user what the builder accepted.
+- [Gotchas](#gotchas): run an edited script by path, and make edits to `.github/workflows/*` yourself.
 
 ## References
 
+- [Args](./references/args.md): passing any arg other than `plan` and `branch`.
 - [Models](./references/models.md): choosing `builderModel` or `review`, or reading a failure of the `codex` CLI.
-- [Resume a run](./references/resume.md): a run that ended `blocked` or `failed`, or one you stopped. Pass the run ID and the full `args` again, and put any new line in `resumeNotes`.
+- [Resume a run](./references/resume.md): a run that ended `blocked` or `failed`, or one you stopped.
 
 ## Before you run it
 
-- Agree the plan with the user first, and write every decision into it.
-- Give the plan an "Accepted risks" section: each risk the plan accepts, with whom it reaches and why they would notice. Write "none" only when it accepts none. The reviewer raises an accepted risk again only when the change alters whom it reaches, and the fixer leaves it alone.
-- Split the job into several runs when a later decision depends on what an earlier run builds, and talk to the user between them. Run one PR at a time: two large PRs built at once each need repeated rebases as `main` moves.
-- Write the plan whole before the run starts. A workflow takes no input once it runs: to change its course, stop it, and resume it with notes.
-- Check that git can sign: run `echo test | gpg --clearsign > /dev/null`. The run's shells have no TTY. With no cached passphrase, every commit fails with "gpg: signing failed: Operation cancelled". When the check fails, ask the user to run the same command in a real terminal, then run the check again.
+- Agree the plan with the user, write every decision into it, and check it against the repo's vision, the `## Vision` section of AGENTS.md.
+- Give the plan an "Accepted risks" section: each risk it accepts, the people it affects, and how they would notice. Write "none" only when it accepts none. The builder leaves an accepted risk alone.
+- Split a job into several runs when a later decision depends on what an earlier run builds, and talk to the user between them. Pass each later run the first PR as `prNumber`. Each gets its own cold read.
+- Run one PR at a time. Two large PRs built at once keep rebasing as `main` moves.
+- When `git config commit.gpgsign` prints `true`, run `echo test | gpg --clearsign > /dev/null`. The run's shells have no TTY, so without a cached passphrase every commit fails. When it fails, ask the user to run it in a real terminal.
 
 ## Call it
 
@@ -35,55 +37,63 @@ Hand the user the PR link, or the run's `status` and what you did about it, with
 Workflow({ name: 'build-feature', args: { plan, branch } })
 ```
 
-When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows/build-feature.js', args })` with the path expanded.
+When the call returns an error that no workflow has that name, call `Workflow({ scriptPath: '~/.claude/workflows/build-feature.js', args })` with the path expanded. The call returns at once, and a notification arrives when the run ends.
 
 | Arg | Type | Default | Use |
 | --- | --- | --- | --- |
-| `plan` | string | required | The whole agreed plan, as markdown. |
-| `branch` | string | required | The branch name. The run makes the worktree at `.worktrees/<branch>`, or reuses it. Keep the ticket ID out of it: Linear closes an issue that a merged PR names in its branch. |
-| `base` | string | `main` | The branch to start from, rebase onto, and open the PR against. |
-| `issue` | number | none | A GitHub issue number, for `Closes #n` in the PR body. For a Linear ticket, leave it out and put the `Fixes GEO-n` line in the plan. |
-| `prNumber` | number | none | An existing PR to push to and mark ready, in place of a new one. Pass it to each later run of a split job. |
-| `verifyCommands` | string[] | none | Shell commands that check the whole repo, such as a full build, for a change that crosses packages. The builder gets each one green before its last commit. |
-| `builderModel` | model | `'sonnet'` | The model that writes the code: the implement agent, the review fixer and the CI fixer. |
-| `review` | model or `'none'` | `'sol'` | The model that reviews the diff before the PR opens, and re-checks the fixes. `'none'` skips the review. |
-| `resumeNotes` | string | none | Lines for a [resumed run](./references/resume.md), such as the fix you made. |
-| `resumeFrom` | `'implement'`, `'review'`, `'doc-check'`, `'open-pr'` or `'watch-ci'` | none | The first stage whose prompts get `resumeNotes`. Required with `resumeNotes`. |
-
-Pass a Claude model, a model family the `codex` CLI runs, or a `codex` model ID (see [Models](./references/models.md)), and only when the user names one. Pass `review: 'none'` only when the user's rules need no review for the change.
+| `plan` | string | required | The whole agreed plan, as markdown |
+| `branch` | string | required | The branch name, without a ticket ID |
+| `base` | string | `main` | The branch to start from and open the PR against |
+| `issue` | number | none | A GitHub issue for `Closes #<number>` |
+| `prNumber` | number | none | An open PR to push to and mark ready |
+| `verifyCommands` | string[] | none | Commands that check the whole repo |
+| `builderModel` | model | `'sonnet'` | The builder's model |
+| `review` | model or `'none'` | `'sol'` | The reviewer's model |
+| `resumeNotes` | string | none | Lines for a resumed run |
+| `resumeFrom` | stage | none | The first stage that gets `resumeNotes` |
 
 ## What the run does
 
-- **Vision.** Every builder reads the `## Vision` section of AGENTS.md on the base branch, builds within it, and returns `blocked` when the plan or a CI fix conflicts with it. The reviewer raises a finding where the change works against the vision, and the fixer answers a finding whose fix would cut across it. When AGENTS.md has no vision section, the PR description says so.
-- **Review.** The review model answers second-opinion's code-review template, filled with the repo's rules, the engineering principles and the plan's accepted risks. The builder model fixes each defect it reproduces, accepts each risk that passes the risk test, and cuts or answers anything unneeded. The review model re-checks the fix diff once.
-- **Doc check.** A fresh reader cold-reads each group of up to 20 changed docs, and one more agent fixes what it found, deslops and commits. That is the PR's one cold read: the CI fixer deslops its own doc lines and gets no second read. The run takes the Deslop and Cold read hashes from `git log` after each push.
-- **Verify.** In a repo with a verify skill, the builder verifies its change, and the run publishes the report once the PR is open.
+The builder runs on `builderModel` and the reviewer on `review`. The run has 6 stages, in this order:
+
+1. **Implement.** The builder builds and tests the plan in the worktree. When the repo has a verify skill, a `verify` folder under `.agents/skills/` or `.claude/skills/`, the builder verifies the change as that skill says.
+2. **Review.** The reviewer reviews the diff with the code-review template of the `second-opinion` skill, which the run fills with the repo's rules and the plan's accepted risks. The builder fixes each defect it reproduces, and answers a finding that asks for work the plan doesn't need. When the people a risk affects would notice it and could put it right, the builder accepts the risk, as the "Risks" section of `engineering-principles` says, and prevents every other risk. The reviewer re-checks the fixes once.
+3. **Doc check.** For each group of up to 20 changed docs, one fresh agent cold-reads them. Another writes the intended answers: what each doc should tell a reader, from the plan and the diff. A third compares the two, fixes and deslops the docs, and commits. That is the PR's one cold read.
+4. **Open PR.** The run rebases, pushes and opens the PR. It ticks the PR template's Deslop and Cold read lines with the hashes of the commits that did them, and publishes the verify skill's report.
+5. **Watch CI.** The builder fixes red checks, at most twice a run.
+6. **Bot review.** Once CI is green, the run collects the open review threads that bots, such as a code review service, started on the PR. The builder fixes the valid findings and replies in each thread, starting with the reply word the bot accepts, such as `fixed` or `not-a-defect`, or else with `**Claude:**`. After each push, the run watches CI again, for at most 2 rounds. The run never asks a bot to review again.
+
+Every stage checks the change against the vision on the base branch. The builder returns `blocked` when the plan or a CI fix would work against it. When AGENTS.md has no vision section, the run says so in the PR description.
 
 ## Act on the result
 
-Read the run's `status`, then act on it:
-
-| `status` | What you do |
+| `status` | What it means |
 | --- | --- |
-| `ready` | Hand the user the PR link. The PR is open and CI is green. |
-| `review-blocked` | A finding stayed open after the re-check, and the run opened no PR. Fix each finding in `outstandingFindings` in the worktree. Then open the PR, or push to the `prNumber` PR and mark it ready, and watch CI until it is green. |
-| `ci-failed` | CI stayed red after 2 fixes. Fix each check in `failures` in this PR, in the worktree, push, and watch CI until it is green. |
-| `blocked` | An agent finished and gave its reason in `reason`. Fix the cause, then [resume the run](./references/resume.md). |
-| `failed` | An agent in `stage` died. [Resume the run](./references/resume.md): the resume runs that agent again. When it dies again, tell the user. |
+| `ready` | The PR is open and CI is green |
+| `review-blocked` | A finding stayed open after the re-check, and the run opened no PR |
+| `ci-failed` | CI stayed red after 2 fixes |
+| `blocked` | An agent stopped, with its reason in `reason` |
+| `failed` | An agent died in the stage in `stage` |
+
+- **`review-blocked`.** Fix each finding in `outstandingFindings` in the worktree. Open the PR, or push to the `prNumber` PR and mark it ready. List each item in `acceptedRisks` and `answeredFindings` in its description. Cold-read and deslop the changed docs, watch CI until it is green, then answer the bot findings as the Bot review stage does.
+- **`ci-failed`.** Fix each check in `failures` in the worktree, push, and watch CI until it is green. Then answer the bot findings as the Bot review stage does.
+- **`blocked`.** Fix the cause in `reason`, then [resume the run](./references/resume.md). Take a conflict with the vision to the user, since the fix may change the plan.
+- **`failed`.** [Resume the run](./references/resume.md), which runs that agent again. When it dies again, tell the user.
 
 Then act on each of these fields:
 
-- `reviewedBy` lists the models that reviewed. When it names a model other than the one you passed, tell the user that the review fell back.
-- `acceptedRisks` and `answeredFindings` hold the findings the fixer accepted or answered without a change, which the run wrote into the PR description. Tell the user about each accepted risk.
-- `docCheck` is null when the run read no doc. Otherwise `differencesFixed` lists what the cold read found and the run fixed: report them, and fix nothing again. Bring each item in `openItems` to the user.
+- `reviewedBy` lists the models that reviewed. When it holds a model other than `review` (default `'sol'`), tell the user the review fell back.
+- `acceptedRisks` and `answeredFindings` hold the review findings the builder accepted or answered without a change. Tell the user about each item in `acceptedRisks`.
+- `docCheck` is null when the run read no doc. Otherwise `differencesFixed` lists each place where the cold read differed from the intended answers and the run fixed the doc: report each one, and fix nothing again. `openItems` lists each question only the user can answer and each fix the run couldn't make: bring each to the user.
 - `verifyPublish` is null when the repo has no verify skill. When `ok` is false, publish the verify report yourself, as that skill says, then watch CI.
-- `rebaseConflicts` is true when an agent resolved rebase conflicts by hand. Read the resolution before you hand off.
+- `rebaseConflicts` is true when an agent resolved rebase conflicts. Read the agent's resolutions.
+- `botUnanswered` lists each bot finding the run couldn't answer. Answer each one as the Bot review stage does. Before you hand off, read the PR once more and answer any bot finding posted since.
 
-The branch and the worktree stay in place after every result. Remove them once the PR merges.
+Once the PR merges, remove the worktree and its local and remote branches.
 
 ## Gotchas
 
 - A workflow run by name loads from a copy taken when the session started. After you edit `build-feature.js` in a session, run it with `scriptPath`.
-- The permission classifier blocks the run's own edits to `.github/workflows/*`. When a fix needs a CI change, the run ends `blocked`: ask the user to approve the exact edit, make it yourself, then resume.
+- Claude Code's permission classifier blocks the run's own edits to `.github/workflows/*`. When a fix needs a CI change, the run ends `blocked`: ask the user to approve the exact edit, make it yourself, then resume.
 
-**Reply:** the PR link, or the `status` and what you did about it, plus each accepted risk.
+**Reply:** the PR link, or the `status` and what you did about it, plus each accepted risk, each review fallback, each doc fix and open item, and each bot finding you answered by hand.

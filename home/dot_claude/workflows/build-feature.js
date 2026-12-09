@@ -1,6 +1,6 @@
 export const meta = {
   name: 'build-feature',
-  description: 'Take an agreed plan to a CI-green PR: build, review, check the docs, open the PR and watch CI',
+  description: 'Take an agreed plan to a CI-green PR: build, review, check the docs, open the PR, watch CI and answer the review bots',
   whenToUse: 'After a plan is agreed with the user. Load the build-feature skill first: it documents the args and the result.',
   phases: [
     {
@@ -23,7 +23,12 @@ export const meta = {
     },
     {
       title: 'Watch CI',
-      detail: 'watch the checks, and send the builder model to fix red CI, at most 2 times',
+      detail: 'watch the checks, and send the builder model to fix red CI, at most 2 times in the run',
+    },
+    {
+      title: 'Bot review',
+      detail:
+        'once CI is green, collect the open review threads bots left on the PR, and send the builder model to fix the valid findings and answer each thread as the finding asks, at most 2 rounds; a push goes back through Watch CI, and no bot is asked to review again',
     },
   ],
 };
@@ -35,7 +40,8 @@ const CODEX_MODEL_ID = /^gpt-\d+(\.\d+)*(-[a-z]+)+$/;
 // When a reviewer fails, the review moves to the other family's default.
 const FALLBACK_REVIEWER = { claude: 'sol', codex: 'opus' };
 // The stages a resume can start its notes from, in the order the run reaches them.
-const STAGES = ['implement', 'review', 'doc-check', 'open-pr', 'watch-ci'];
+const STAGES = ['implement', 'review', 'doc-check', 'open-pr', 'watch-ci', 'bot-review'];
+const MAX_BOT_ROUNDS = 2;
 const MAX_CI_FIXES = 2;
 // A review takes 3 to 9 minutes; past 15, second-opinion moves to the next model.
 const REVIEW_TIMEOUT_SECONDS = 900;
@@ -106,6 +112,7 @@ const outcome = {
   docCheck: null,
   verifyPublish: null,
   rebaseConflicts: false,
+  botUnanswered: [],
 };
 
 /**
@@ -378,6 +385,42 @@ const CI_SCHEMA = {
   },
 };
 
+const BOT_FINDINGS_SCHEMA = {
+  type: 'object',
+  required: ['findings'],
+  properties: {
+    findings: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['threadId', 'commentId', 'bot', 'body'],
+        properties: {
+          threadId: { type: 'string', description: 'GraphQL node ID of the review thread' },
+          commentId: { type: 'integer', description: 'REST ID of the bot comment that opens the thread' },
+          bot: { type: 'string', description: 'Login of the bot' },
+          path: { type: 'string' },
+          line: { type: 'integer' },
+          body: { type: 'string', description: 'The bot comment, in full' },
+        },
+      },
+    },
+  },
+};
+
+const BOT_FIX_SCHEMA = {
+  type: 'object',
+  required: ['status', 'summary', 'pushed', 'unanswered', 'docsChanged'],
+  properties: {
+    status: { enum: ['done', 'blocked'] },
+    summary: { type: 'string' },
+    blockedReason: { type: 'string' },
+    pushed: { type: 'boolean', description: 'True when you pushed a commit' },
+    unanswered: { type: 'array', items: { type: 'string' }, description: 'Each finding you could not answer, with its thread and why' },
+    docsChanged: { type: 'boolean', description: 'True when your commits change or delete a doc or skill file, by the doc rule' },
+    verifyPublish: { ...PUBLISH_SCHEMA, description: 'Only when the repo has a verify skill: how your last publish of the verify report went' },
+  },
+};
+
 const CI_FIX_SCHEMA = {
   type: 'object',
   required: ['status', 'summary', 'docsChanged'],
@@ -439,12 +482,17 @@ function codexBuilderPrompt(prompt, schema) {
 1. From the repo root, run \`git fetch origin\`. When ${worktree} does not exist, create it with \`git worktree add ${worktree} -b ${branch} origin/${base}\`, or with \`git worktree add ${worktree} ${branch}\` when the branch already exists.
 2. ${codexModelLine(builderModel)} When it is empty, return status=blocked with blockedReason "Codex builder failed: no Codex model in the ${builderModel} family", summary "Codex did not finish the step" and every other required field empty, and stop.
 3. Make a scratch folder outside the repo with \`mktemp -d\`. Write the step's prompt, the text between the PROMPT markers below, to \`prompt.md\` in it, byte for byte. Write the schema, the JSON between the SCHEMA markers, to \`schema.json\` in it.
-4. From the repo root, run this command in the background, and wait for it to exit. Put in the absolute repo root, the scratch folder and the model:
+4. From the repo root, start Codex detached with this command, in the foreground. It returns at once and prints Codex's process ID. Put in the absolute repo root, the scratch folder and the model:
 
-   \`timeout ${CODEX_BUILD_TIMEOUT_SECONDS} codex exec -C <repo root> -s workspace-write -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json - < <scratch>/prompt.md > <scratch>/codex.log 2>&1\`
+   \`nohup sh -c 'timeout ${CODEX_BUILD_TIMEOUT_SECONDS} codex exec -C <repo root> -s workspace-write -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json - < <scratch>/prompt.md > <scratch>/codex.log 2>&1; echo $? > <scratch>/exit-code' > /dev/null 2>&1 & echo $!\`
 
-5. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves \`reply.json\` empty or not valid JSON, return status=blocked with a blockedReason that starts "Codex builder failed:" and gives the exit code and the last error line of \`codex.log\`, with summary "Codex did not finish the step" and every other required field empty. Leave the scratch folder in place, and name it in the blockedReason, so the caller can read \`codex.log\`.
-6. Otherwise run \`jq 'del(..|nulls)' <scratch>/reply.json\`, delete the scratch folder, and return that JSON as your result, unchanged.
+5. Wait for Codex to finish. A build takes from a few minutes to over an hour, and returning early loses the whole step. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
+
+   \`timeout 570 caffeinate -w <process ID>; test -f <scratch>/exit-code && echo DONE || echo RUNNING\`
+
+   Never return while it prints RUNNING, and never start Codex with the Bash tool's own background option. Then read the exit code from \`<scratch>/exit-code\`.
+6. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves \`reply.json\` empty or not valid JSON, return status=blocked with a blockedReason that starts "Codex builder failed:" and gives the exit code and the last error line of \`codex.log\`, with summary "Codex did not finish the step" and every other required field empty. Leave the scratch folder in place, and name it in the blockedReason, so the caller can read \`codex.log\`.
+7. Otherwise run \`jq 'del(..|nulls)' <scratch>/reply.json\`, delete the scratch folder, and return that JSON as your result, unchanged.
 
 PROMPT
 ${prompt}
@@ -894,8 +942,6 @@ Replace the existing Deslop and Cold read lines in place, and add a line the rul
 // The report needs an open PR, so it is published here, before the first CI watch.
 if (scan.verifySkill) await publishReport('publish-verify', 'Open PR');
 
-phase('Watch CI');
-enterStage('watch-ci');
 const verifyRules = scan.verifySkill
   ? `
 
@@ -907,45 +953,118 @@ const deslopRule = scan.deslopSkillDir
 const docRules = `
 
 The doc rule decides which files count as doc or skill files: ${scan.docRule}. When your commits change one, run no cold read: the PR had its one cold read.${deslopRule} Return docsChanged=true when your commits change or delete a doc or skill file.`;
-for (let fixes = 0; ; fixes++) {
-  const ci = await agent(
-    `Watch CI for PR #${pr.number} in ${prRepo} until every check completes. Pass \`-R ${prRepo}\` to every \`gh\` command: your shell may start in another repo's folder.
+// The CI fix budget counts fixes across every watch in the run.
+let ciFixes = 0;
+let ciWatches = 0;
 
-1. Run \`gh pr checks ${pr.number} -R ${prRepo} --watch --interval 60\`, with a 600000 ms timeout on the command. When it times out with checks still pending, run it again, until it exits on its own.
-2. When it reports no checks at all: when \`${worktree}/.github/workflows\` holds no workflow file, the repo has no CI, so return conclusion=green. Otherwise run \`gh pr view ${pr.number} -R ${prRepo} --json mergeable\`. When it is CONFLICTING, return conclusion=red with one failure whose check is "merge-conflict". Otherwise the checks haven't started: wait for them with \`for i in $(seq 20); do [ -n "$(gh pr checks ${pr.number} -R ${prRepo} 2>/dev/null)" ] && break; sleep 30; done\`, which stops once any check is listed, pending or not, then go back to step 1. When the loop ends with still no checks, return conclusion=no-checks.
-3. When every check has completed and passed, return conclusion=green with no failures. When any failed, read its log (\`gh run view <run-id> -R ${prRepo} --log-failed\`, with the run IDs from \`gh run list -R ${prRepo} --branch ${branch}\`), and return one failure per failing check, with the decisive log lines. Fix nothing.${notes()}`,
-    { label: `watch-ci-${fixes + 1}`, model: 'haiku', effort: 'low', schema: CI_SCHEMA, phase: 'Watch CI' },
-  );
-  if (!ci) return stop('failed', 'watch-ci', 'the CI watcher died or was skipped', { pr: pr.url });
-  if (ci.conclusion === 'green') break;
-  if (ci.conclusion === 'no-checks') return stop('blocked', 'watch-ci', 'no CI check started for the PR within 10 minutes', { pr: pr.url });
-  if (fixes >= MAX_CI_FIXES) {
-    return stop('ci-failed', 'watch-ci', `CI still red after ${MAX_CI_FIXES} fixes`, { pr: pr.url, failures: ci.failures });
+/** Watches CI until it is green, sending the fixer when it is red. Returns a stop result, or null once green. */
+async function watchCI() {
+  phase('Watch CI');
+  enterStage('watch-ci');
+  for (;;) {
+    ciWatches += 1;
+    const ci = await agent(
+      `Watch CI for PR #${pr.number} in ${prRepo} until every check completes. Pass \`-R ${prRepo}\` to every \`gh\` command: your shell may start in another repo's folder.
+
+  1. Run \`gh pr checks ${pr.number} -R ${prRepo} --watch --interval 60\`, with a 600000 ms timeout on the command. When it times out with checks still pending, run it again, until it exits on its own.
+  2. When it reports no checks at all: when \`${worktree}/.github/workflows\` holds no workflow file, the repo has no CI, so return conclusion=green. Otherwise run \`gh pr view ${pr.number} -R ${prRepo} --json mergeable\`. When it is CONFLICTING, return conclusion=red with one failure whose check is "merge-conflict". Otherwise the checks haven't started: wait for them with \`for i in $(seq 20); do [ -n "$(gh pr checks ${pr.number} -R ${prRepo} 2>/dev/null)" ] && break; sleep 30; done\`, which stops once any check is listed, pending or not, then go back to step 1. When the loop ends with still no checks, return conclusion=no-checks.
+  3. When every check has completed and passed, return conclusion=green with no failures. When any failed, read its log (\`gh run view <run-id> -R ${prRepo} --log-failed\`, with the run IDs from \`gh run list -R ${prRepo} --branch ${branch}\`), and return one failure per failing check, with the decisive log lines. Fix nothing.${notes()}`,
+      { label: `watch-ci-${ciWatches}`, model: 'haiku', effort: 'low', schema: CI_SCHEMA, phase: 'Watch CI' },
+    );
+    if (!ci) return stop('failed', 'watch-ci', 'the CI watcher died or was skipped', { pr: pr.url });
+    if (ci.conclusion === 'green') return null;
+    if (ci.conclusion === 'no-checks') return stop('blocked', 'watch-ci', 'no CI check started for the PR within 10 minutes', { pr: pr.url });
+    if (ciFixes >= MAX_CI_FIXES) {
+      return stop('ci-failed', 'watch-ci', `CI still red after ${MAX_CI_FIXES} fixes`, { pr: pr.url, failures: ci.failures });
+    }
+
+    log(`CI red (${ci.failures.map((f) => f.check).join(', ')}): sending the fixer, fix ${ciFixes + 1} of ${MAX_CI_FIXES}`);
+    const fix = await runBuilder(
+      `CI is failing on PR #${pr.number} in ${prRepo} (branch ${branch}, worktree at ${worktree}). Pass \`-R ${prRepo}\` to every \`gh\` command, such as \`gh run view <run-id> -R ${prRepo} --log-failed\`: your shell may start in another repo's folder. Find the cause of each failure below and fix it, reproducing it locally first where you can:
+  ${REPO_RULES}
+  ${JSON.stringify(ci.failures, null, 2)}
+
+  When a failure's check is "merge-conflict", the branch has fallen behind ${base}: run \`git -C ${worktree} fetch origin\`, rebase onto origin/${base}, resolve conflicts faithfully to both sides' intent, reinstall dependencies in the worktree when their manifests changed, and push with \`--force-with-lease\`, which is allowed for this case only. Return resolvedConflicts=true when you resolved conflicts by hand.
+
+  For every other failure, commit the fixes and push to the branch without force. When the only fix you find would work against the repo's vision, push nothing for it: return status=blocked with the conflict, quoting the vision's line.${verifyRules}${docRules}${notes()}`,
+      { label: `fix-ci-${ciFixes + 1}`, schema: CI_FIX_SCHEMA, phase: 'Watch CI' },
+    );
+    if (!fix) return stop('failed', 'watch-ci', 'the CI fixer died or was skipped', { pr: pr.url, failures: ci.failures });
+    if (fix.status === 'blocked') return stop('blocked', 'watch-ci', fix.blockedReason, { pr: pr.url, failures: ci.failures });
+    ciFixes += 1;
+    log(`CI fix ${ciFixes}: ${fix.summary}`);
+    if (fix.resolvedConflicts) outcome.rebaseConflicts = true;
+    if (scan.verifySkill) {
+      recordPublish(fix.verifyPublish || { ok: false, reason: 'the CI fixer did not say whether it published the report' }, 'the CI fixer');
+    }
+    const rebased = ci.failures.some((f) => f.check === 'merge-conflict');
+    if (scan.checkLines && scan.deslopSkillDir && (fix.docsChanged || (rebased && hasDocs))) {
+      const reticked = await retick(`retick-${ciFixes}`);
+      if (reticked.stop) return reticked.stop;
+    }
   }
 
-  log(`CI red (${ci.failures.map((f) => f.check).join(', ')}): sending the fixer, fix ${fixes + 1} of ${MAX_CI_FIXES}`);
+}
+
+for (let round = 1; ; round++) {
+  const red = await watchCI();
+  if (red) return red;
+  if (round > MAX_BOT_ROUNDS) break;
+  const answered = await answerBots(round);
+  if (answered.stop) return answered.stop;
+  if (!answered.pushed) break;
+}
+
+/**
+ * Collects the open review threads that bots left on the PR, and sends the
+ * builder model to answer each as the finding itself asks. Asks no bot to
+ * review again: a bot that reviews each push on its own is picked up next round.
+ */
+async function answerBots(round) {
+  phase('Bot review');
+  enterStage('bot-review');
+  const collected = await agent(
+    `List the open review threads that bots left on PR #${pr.number} in ${prRepo}. Pass \`-R ${prRepo}\` to every \`gh\` command that takes it: your shell may start in another repo's folder. Change nothing on the PR.
+
+1. Fetch the threads with \`gh api graphql\`: \`repository(owner, name) { pullRequest(number: ${pr.number}) { reviewThreads(first: 100) { nodes { id isResolved comments(first: 50) { nodes { databaseId body path line author { __typename login } } } } } } }\`.
+2. Keep a thread when it is not resolved, its first comment's author has \`__typename\` \`Bot\`, and every later comment is from a bot too. A thread a person or an agent replied to is answered.
+3. Leave out bots that only report status, such as \`github-actions\`, \`dependabot\`, \`renovate\`, and preview or deploy bots.
+
+Return one finding per kept thread, with the first comment's body in full, or an empty list.${notes()}`,
+    { label: `bot-collect-${round}`, model: 'haiku', effort: 'low', schema: BOT_FINDINGS_SCHEMA, phase: 'Bot review' },
+  );
+  if (!collected) return { stop: stop('failed', 'bot-review', 'the bot finding collector died or was skipped', { pr: pr.url }) };
+  if (collected.findings.length === 0) {
+    log('Bot review: no open bot findings');
+    outcome.botUnanswered = [];
+    return { pushed: false };
+  }
+  log(`Bot review ${round} of ${MAX_BOT_ROUNDS}: ${collected.findings.length} open bot finding(s), sending the builder`);
   const fix = await runBuilder(
-    `CI is failing on PR #${pr.number} in ${prRepo} (branch ${branch}, worktree at ${worktree}). Pass \`-R ${prRepo}\` to every \`gh\` command, such as \`gh run view <run-id> -R ${prRepo} --log-failed\`: your shell may start in another repo's folder. Find the cause of each failure below and fix it, reproducing it locally first where you can:
+    `Review bots left findings on PR #${pr.number} in ${prRepo} (branch ${branch}, worktree at ${worktree}). Pass \`-R ${prRepo}\` to every \`gh\` command that takes it: your shell may start in another repo's folder. Answer every one of them:
 ${REPO_RULES}
-${JSON.stringify(ci.failures, null, 2)}
+${JSON.stringify(collected.findings, null, 2)}
 
-When a failure's check is "merge-conflict", the branch has fallen behind ${base}: run \`git -C ${worktree} fetch origin\`, rebase onto origin/${base}, resolve conflicts faithfully to both sides' intent, reinstall dependencies in the worktree when their manifests changed, and push with \`--force-with-lease\`, which is allowed for this case only. Return resolvedConflicts=true when you resolved conflicts by hand.
+For each finding:
+1. Check it against the current code in the worktree. A bot can be wrong or out of date.
+2. When it holds, fix it, and fix the same fault wherever else the PR's diff has it (\`git -C ${worktree} diff origin/${base}...HEAD\`).
+3. Reply in its thread with \`gh api -X POST repos/${prRepo}/pulls/${pr.number}/comments/<commentId>/replies -f body=...\`. Answer as the finding asks: when it names the words to reply with, such as \`fixed\` or \`not-a-defect\`, start the reply with that word and a colon, and give any reason it asks for. Otherwise start the reply with \`**Claude:**\`. Say what you fixed, or why the finding doesn't hold.
 
-For every other failure, commit the fixes and push to the branch without force. When the only fix you find would work against the repo's vision, push nothing for it: return status=blocked with the conflict, quoting the vision's line.${verifyRules}${docRules}${notes()}`,
-    { label: `fix-ci-${fixes + 1}`, schema: CI_FIX_SCHEMA, phase: 'Watch CI' },
+Ask no bot to review again: post no review command, mention or label for it. Commit the fixes in one commit and push to the branch without force. Return pushed=true when you pushed, and list each finding you could not answer in unanswered.${verifyRules}${docRules}${notes()}`,
+    { label: `bot-fix-${round}`, schema: BOT_FIX_SCHEMA, phase: 'Bot review' },
   );
-  if (!fix) return stop('failed', 'watch-ci', 'the CI fixer died or was skipped', { pr: pr.url, failures: ci.failures });
-  if (fix.status === 'blocked') return stop('blocked', 'watch-ci', fix.blockedReason, { pr: pr.url, failures: ci.failures });
-  log(`CI fix ${fixes + 1}: ${fix.summary}`);
-  if (fix.resolvedConflicts) outcome.rebaseConflicts = true;
-  if (scan.verifySkill) {
-    recordPublish(fix.verifyPublish || { ok: false, reason: 'the CI fixer did not say whether it published the report' }, 'the CI fixer');
+  if (!fix) return { stop: stop('failed', 'bot-review', 'the bot finding fixer died or was skipped', { pr: pr.url, botFindings: collected.findings }) };
+  if (fix.status === 'blocked') return { stop: stop('blocked', 'bot-review', fix.blockedReason, { pr: pr.url, botFindings: collected.findings }) };
+  log(`Bot review ${round}: ${fix.summary}`);
+  outcome.botUnanswered = fix.unanswered || [];
+  if (scan.verifySkill && fix.pushed) {
+    recordPublish(fix.verifyPublish || { ok: false, reason: 'the bot finding fixer did not say whether it published the report' }, 'the bot finding fixer');
   }
-  const rebased = ci.failures.some((f) => f.check === 'merge-conflict');
-  if (scan.checkLines && scan.deslopSkillDir && (fix.docsChanged || (rebased && hasDocs))) {
-    const reticked = await retick(`retick-${fixes + 1}`);
-    if (reticked.stop) return reticked.stop;
+  if (fix.pushed && scan.checkLines && scan.deslopSkillDir && fix.docsChanged) {
+    const reticked = await retick(`retick-bot-${round}`);
+    if (reticked.stop) return { stop: reticked.stop };
   }
+  return { pushed: Boolean(fix.pushed) };
 }
 
 return {
