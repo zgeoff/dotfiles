@@ -999,7 +999,7 @@ async function watchCI() {
     }
     const rebased = ci.failures.some((f) => f.check === 'merge-conflict');
     if (scan.checkLines && scan.deslopSkillDir && (fix.docsChanged || (rebased && hasDocs))) {
-      const reticked = await retick(`retick-ci-${ciFixes}`);
+      const reticked = await retick(`retick-${ciFixes}`);
       if (reticked.stop) return reticked.stop;
     }
   }

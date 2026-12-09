@@ -88,6 +88,8 @@ async function dryRun({ args = {}, scan = plainScan, findings = [], recheck, ci 
     'watch-ci': () => (ciResults.length > 1 ? ciResults.shift() : ciResults[0]),
     'fix-ci': { status: 'done', summary: 'Fixed the check.', docsChanged: false, verifyPublish: { ok: true } },
     retick: { ticked: true },
+    'bot-collect': { findings: [] },
+    'bot-fix': { status: 'done', summary: 'Answered the bot findings.', pushed: false, unanswered: [], docsChanged: false },
   };
   // A label's stub is the longest key it starts with or ends with, so "group-2-cold-read" finds "cold-read".
   const stubFor = (label) => {
@@ -112,7 +114,7 @@ async function dryRun({ args = {}, scan = plainScan, findings = [], recheck, ci 
 describe('build-feature args', () => {
   test('by default, sonnet builds and sol reviews through Codex', async () => {
     const run = await dryRun();
-    expect(run.labels).toEqual(['implement', 'review-prompt', 'review', 'scan-repo', 'open-pr', 'watch-ci-1']);
+    expect(run.labels).toEqual(['implement', 'review-prompt', 'review', 'scan-repo', 'open-pr', 'watch-ci-1', 'bot-collect-1']);
     expect(run.models).toMatchObject({ implement: 'sonnet', review: 'haiku' });
     expect(run.prompt('review')).toContain('models_cache.json');
     expect(run.result).toMatchObject({ status: 'ready', reviewedBy: ['gpt-6.2-sol'] });
@@ -120,7 +122,7 @@ describe('build-feature args', () => {
 
   test('review "none" skips the review', async () => {
     const run = await dryRun({ args: { review: 'none' } });
-    expect(run.labels).toEqual(['implement', 'scan-repo', 'open-pr', 'watch-ci-1']);
+    expect(run.labels).toEqual(['implement', 'scan-repo', 'open-pr', 'watch-ci-1', 'bot-collect-1']);
     expect(run.result).toMatchObject({ status: 'ready', reviewedBy: [], acceptedRisks: [], answeredFindings: [] });
   });
 
@@ -143,20 +145,20 @@ describe('build-feature args', () => {
 
   test('a run with no plan names every arg and every stage', async () => {
     await expect(loadWorkflow()({ branch: 'quota-check' }, async () => null, () => {}, () => {})).rejects.toThrow(
-      'resumeFrom?: "implement" | "review" | "doc-check" | "open-pr" | "watch-ci" }, where a model is a Claude model',
+      'resumeFrom?: "implement" | "review" | "doc-check" | "open-pr" | "watch-ci" | "bot-review" }, where a model is a Claude model',
     );
   });
 
   test('resume notes need a known stage', async () => {
     await expect(dryRun({ args: { resumeNotes: 'note' } })).rejects.toThrow('resumeNotes needs resumeFrom');
     await expect(dryRun({ args: { resumeNotes: 'note', resumeFrom: 'verify' } })).rejects.toThrow(
-      'resumeFrom must be one of implement, review, doc-check, open-pr, watch-ci, got "verify"',
+      'resumeFrom must be one of implement, review, doc-check, open-pr, watch-ci, bot-review, got "verify"',
     );
   });
 
-  test('meta lists the five phases and leaves the args to the skill', () => {
+  test('meta lists the six phases and leaves the args to the skill', () => {
     const meta = loadMeta();
-    expect(meta.phases.map((p) => p.title)).toEqual(['Implement', 'Review', 'Doc check', 'Open PR', 'Watch CI']);
+    expect(meta.phases.map((p) => p.title)).toEqual(['Implement', 'Review', 'Doc check', 'Open PR', 'Watch CI', 'Bot review']);
     expect(meta.whenToUse).not.toContain('builderModel');
   });
 });
@@ -176,6 +178,7 @@ describe('build-feature models', () => {
       'watch-ci-1': 'haiku',
       'fix-ci-1': 'opus',
       'watch-ci-2': 'haiku',
+      'bot-collect-1': 'haiku',
     });
   });
 
@@ -274,7 +277,7 @@ describe('build-feature review', () => {
 
   test('a finding goes to one fixer and one re-check of the fix diff, by the same model', async () => {
     const run = await dryRun({ findings: [labelDefect] });
-    expect(run.labels).toEqual(['implement', 'review-prompt', 'review', 'fix-review', 'recheck-prompt', 'recheck', 'scan-repo', 'open-pr', 'watch-ci-1']);
+    expect(run.labels).toEqual(['implement', 'review-prompt', 'review', 'fix-review', 'recheck-prompt', 'recheck', 'scan-repo', 'open-pr', 'watch-ci-1', 'bot-collect-1']);
     const fix = run.prompt('fix-review');
     expect(fix).toContain('"number": 1');
     expect(fix).toContain('/skills/engineering-principles/SKILL.md');
@@ -491,7 +494,7 @@ describe('build-feature PR', () => {
 
   test('with a verify skill, the report is published after the PR opens and before CI', async () => {
     const run = await dryRun({ scan: verifyScan });
-    expect(run.labels.slice(-3)).toEqual(['open-pr', 'publish-verify', 'watch-ci-1']);
+    expect(run.labels.slice(-4)).toEqual(['open-pr', 'publish-verify', 'watch-ci-1', 'bot-collect-1']);
     expect(run.prompt('publish-verify')).toContain('-R example/shop');
     expect(run.result.verifyPublish).toEqual({ ok: true });
   });
@@ -521,7 +524,7 @@ describe('build-feature CI', () => {
 
   test('red CI goes to the fixer, then green ends ready', async () => {
     const run = await dryRun({ ci: [red('lint'), green] });
-    expect(run.labels.slice(-3)).toEqual(['watch-ci-1', 'fix-ci-1', 'watch-ci-2']);
+    expect(run.labels.slice(-4)).toEqual(['watch-ci-1', 'fix-ci-1', 'watch-ci-2', 'bot-collect-1']);
     expect(run.prompt('fix-ci-1')).toContain('Pass `-R example/shop` to every `gh` command');
     expect(run.result.status).toBe('ready');
   });
@@ -544,7 +547,7 @@ describe('build-feature CI', () => {
   test('a CI fix that changes a doc deslops its own lines, and the run reticks from git', async () => {
     const run = await dryRun({ scan: docScan, ci: [red('docs'), green], stubs: { 'fix-ci': { status: 'done', summary: 'Fixed a link.', docsChanged: true } } });
     expect(run.prompt('fix-ci-1')).toContain('Deslop only the lines you changed in them, yourself, as "Text you wrote" in /skills/deslop/SKILL.md says');
-    expect(run.labels.slice(-3)).toEqual(['fix-ci-1', 'retick-1', 'watch-ci-2']);
+    expect(run.labels.slice(-4)).toEqual(['fix-ci-1', 'retick-1', 'watch-ci-2', 'bot-collect-1']);
     expect(run.prompt('retick-1')).toContain('gh pr edit 7 -R example/shop');
     expect(run.labels.filter((l) => /cold-read/.test(l))).toEqual(['cold-read']);
   });
@@ -585,6 +588,67 @@ describe('build-feature CI', () => {
   test('with a verify skill, the CI fixer\'s publish replaces the earlier one', async () => {
     const run = await dryRun({ scan: verifyScan, ci: [red('test'), green], stubs: { 'fix-ci': { status: 'done', summary: '', docsChanged: false, verifyPublish: { ok: false, reason: 'publish failed' } } } });
     expect(run.result.verifyPublish).toEqual({ ok: false, reason: 'publish failed' });
+  });
+});
+
+describe('build-feature bot review', () => {
+  const finding = { threadId: 'PRRT_1', commentId: 901, bot: 'review-bot[bot]', path: 'src/quota.ts', line: 12, body: 'A refund counts twice. Reply with `fixed` or `not-a-defect`.' };
+  const answered = (pushed, unanswered = []) => ({ status: 'done', summary: 'Answered.', pushed, unanswered, docsChanged: false });
+
+  test('a run with no bot findings ends ready after one collect', async () => {
+    const run = await dryRun();
+    expect(run.labels.slice(-2)).toEqual(['watch-ci-1', 'bot-collect-1']);
+    expect(run.labels).not.toContain('bot-fix-1');
+    expect(run.prompt('bot-collect-1')).toContain('gh api graphql');
+    expect(run.result).toMatchObject({ status: 'ready', botUnanswered: [] });
+  });
+
+  test('a builder that answers and pushes sends the run back through CI, then a clean collect ends ready', async () => {
+    let collects = 0;
+    const run = await dryRun({
+      args: { builderModel: 'opus' },
+      stubs: { 'bot-collect': () => ({ findings: collects++ === 0 ? [finding] : [] }), 'bot-fix': answered(true) },
+    });
+    expect(run.labels.slice(-5)).toEqual(['watch-ci-1', 'bot-collect-1', 'bot-fix-1', 'watch-ci-2', 'bot-collect-2']);
+    expect(run.models['bot-fix-1']).toBe('opus');
+    const fix = run.prompt('bot-fix-1');
+    expect(fix).toContain('repos/example/shop/pulls/7/comments/<commentId>/replies');
+    expect(fix).toContain('start the reply with that word and a colon');
+    expect(fix).toContain('Ask no bot to review again');
+    expect(fix).toContain('"commentId": 901');
+    expect(run.result).toMatchObject({ status: 'ready', botUnanswered: [] });
+  });
+
+  test('a builder that answers without a push ends ready with no second watch, and keeps what it left unanswered', async () => {
+    const run = await dryRun({ stubs: { 'bot-collect': { findings: [finding] }, 'bot-fix': answered(false, ['PRRT_1: needs the owner']) } });
+    expect(run.labels.slice(-3)).toEqual(['watch-ci-1', 'bot-collect-1', 'bot-fix-1']);
+    expect(run.result).toMatchObject({ status: 'ready', botUnanswered: ['PRRT_1: needs the owner'] });
+  });
+
+  test('bots that keep finding something stop after 2 rounds, with CI watched after the last push', async () => {
+    const run = await dryRun({ stubs: { 'bot-collect': { findings: [finding] }, 'bot-fix': answered(true) } });
+    expect(run.labels.filter((l) => l.startsWith('bot-fix'))).toEqual(['bot-fix-1', 'bot-fix-2']);
+    expect(run.labels.slice(-1)).toEqual(['watch-ci-3']);
+    expect(run.result.status).toBe('ready');
+  });
+
+  test('CI fixes share one budget across the watches between bot rounds', async () => {
+    let collects = 0;
+    const run = await dryRun({
+      ci: [red('lint'), green, red('lint'), red('lint')],
+      stubs: { 'bot-collect': () => ({ findings: collects++ === 0 ? [finding] : [] }), 'bot-fix': answered(true) },
+    });
+    expect(run.labels.filter((l) => l.startsWith('fix-ci'))).toEqual(['fix-ci-1', 'fix-ci-2']);
+    expect(run.result).toMatchObject({ status: 'ci-failed', stage: 'watch-ci' });
+  });
+
+  test.each([
+    ['a collector that dies', { 'bot-collect': null }, 'failed'],
+    ['a bot fixer that dies', { 'bot-collect': { findings: [finding] }, 'bot-fix': null }, 'failed'],
+    ['a bot fixer that blocks', { 'bot-collect': { findings: [finding] }, 'bot-fix': { status: 'blocked', summary: '', pushed: false, unanswered: [], docsChanged: false, blockedReason: 'needs the owner' } }, 'blocked'],
+  ])('%s ends the run %s at bot-review', async (_, stubs, status) => {
+    const run = await dryRun({ stubs });
+    expect(run.result).toMatchObject({ status, stage: 'bot-review', pr: prURL });
   });
 });
 
