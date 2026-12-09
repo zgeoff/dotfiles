@@ -7,7 +7,7 @@ description: Runs the build-feature workflow, which takes an agreed plan to a CI
 
 Run the `build-feature` workflow to take an agreed plan to a CI-green PR. The run can't stop to ask you anything, so its agents guess each decision the plan leaves out.
 
-Hand the user the PR link, or the run's `status` and what you did about it, with the risks the review accepted. You're done when the PR is open with green CI and you've answered each thread in `botUnanswered`, or when a row of the [result table](#act-on-the-result) tells you to hand the failure to the user and you have.
+Hand the user the PR link, or the run's `status` and what you did about it, with the risks the review accepted and each bot finding you answered by hand. You're done when the PR is open with green CI and you've answered each bot finding the run left unanswered, or when a row of the [result table](#act-on-the-result) tells you to hand the failure to the user and you have.
 
 ## Key rules
 
