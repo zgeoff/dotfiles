@@ -532,9 +532,17 @@ async function runReviewer(model, promptFile, soDir, schema, label) {
     `Get a Codex reply to the prompt in ${promptFile}, and return it. Do not review the code yourself, and change no file.
 
 1. ${codexModelLine(model)} When it is empty, return ran=false with failureReason "no Codex model in the ${model} family".
-2. From the worktree root, ${worktree}, run the Codex command in ${soDir}/references/commands.md as written, with that model in \`-c model=\`, the prompt file ${promptFile} and the reply file ${replyFile}, wrapped in \`timeout ${REVIEW_TIMEOUT_SECONDS}\`. Run it in the background and wait for it to exit.
-3. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves the reply file empty, return ran=false with the reason.
-4. Otherwise return ran=true and the model ID, and put the reply into your result's fields, keeping the reply's own words. Never add, drop, merge or judge a finding.${notes()}`,
+2. From the worktree root, ${worktree}, take the Codex command in ${soDir}/references/commands.md as written, with that model in \`-c model=\`, the prompt file ${promptFile} and the reply file ${replyFile}. Start it detached with this command, in the foreground. It returns at once and prints Codex's process ID:
+
+   \`nohup sh -c 'timeout ${REVIEW_TIMEOUT_SECONDS} <the Codex command> > ${replyFile}.log 2>&1; echo $? > ${replyFile}.exit' > /dev/null 2>&1 & echo $!\`
+
+3. Wait for Codex to finish. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
+
+   \`timeout 570 caffeinate -w <process ID>; test -f ${replyFile}.exit && echo DONE || echo RUNNING\`
+
+   Never return while it prints RUNNING. Never use the Bash tool's own background option or a monitor: when your turn ends, the run takes it as your answer. Then read the exit code from \`${replyFile}.exit\`.
+4. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves the reply file empty, return ran=false with the reason.
+5. Otherwise return ran=true and the model ID, and put the reply into your result's fields, keeping the reply's own words. Never add, drop, merge or judge a finding.${notes()}`,
     { label, model: 'haiku', schema: codexRunSchema(schema), phase: 'Review' },
   );
   if (!run) return { ran: false, model, reason: 'the agent that runs Codex died or was skipped' };
