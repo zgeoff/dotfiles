@@ -13,7 +13,7 @@ Hand the user the PR link, or the run's `status` and what you did about it, with
 
 - [Before you run it](#before-you-run-it): agree the plan, give it an "Accepted risks" section, check that git can sign, and run one PR at a time.
 - [Call it](#call-it): pass the plan and the branch; name a model only when the user names one.
-- [What the run does](#what-the-run-does): one review with one re-check, one cold read per PR, and up to 2 CI fixes.
+- [What the run does](#what-the-run-does): one review with one re-check, one cold read per PR, up to 2 CI fixes, and up to 2 rounds of answers to the review bots' findings.
 - [Act on the result](#act-on-the-result): fix what is left in the same PR, and tell the user what the review accepted.
 
 ## References
@@ -48,7 +48,7 @@ When the name doesn't resolve, call `Workflow({ scriptPath: '~/.claude/workflows
 | `builderModel` | model | `'sonnet'` | The model that writes the code: the implement agent, the review fixer and the CI fixer. |
 | `review` | model or `'none'` | `'sol'` | The model that reviews the diff before the PR opens, and re-checks the fixes. `'none'` skips the review. |
 | `resumeNotes` | string | none | Lines for a [resumed run](./references/resume.md), such as the fix you made. |
-| `resumeFrom` | `'implement'`, `'review'`, `'doc-check'`, `'open-pr'` or `'watch-ci'` | none | The first stage whose prompts get `resumeNotes`. Required with `resumeNotes`. |
+| `resumeFrom` | `'implement'`, `'review'`, `'doc-check'`, `'open-pr'`, `'watch-ci'` or `'bot-review'` | none | The first stage whose prompts get `resumeNotes`. Required with `resumeNotes`. |
 
 Pass a Claude model, a model family the `codex` CLI runs, or a `codex` model ID (see [Models](./references/models.md)), and only when the user names one. Pass `review: 'none'` only when the user's rules need no review for the change.
 
@@ -58,6 +58,7 @@ Pass a Claude model, a model family the `codex` CLI runs, or a `codex` model ID 
 - **Review.** The review model answers second-opinion's code-review template, filled with the repo's rules, the engineering principles and the plan's accepted risks. The builder model fixes each defect it reproduces, accepts each risk that passes the risk test, and cuts or answers anything unneeded. The review model re-checks the fix diff once.
 - **Doc check.** A fresh reader cold-reads each group of up to 20 changed docs, and one more agent fixes what it found, deslops and commits. That is the PR's one cold read: the CI fixer deslops its own doc lines and gets no second read. The run takes the Deslop and Cold read hashes from `git log` after each push.
 - **Verify.** In a repo with a verify skill, the builder verifies its change, and the run publishes the report once the PR is open.
+- **Bot review.** Once CI is green, the run collects the open review threads that bots, such as a code review service, left on the PR. The builder model checks each finding against the code, fixes the valid ones, and answers each thread as the finding asks. A push goes back through the CI watch, for at most 2 rounds. The run never asks a bot to review again.
 
 ## Act on the result
 
@@ -78,6 +79,7 @@ Then act on each of these fields:
 - `docCheck` is null when the run read no doc. Otherwise `differencesFixed` lists what the cold read found and the run fixed: report them, and fix nothing again. Bring each item in `openItems` to the user.
 - `verifyPublish` is null when the repo has no verify skill. When `ok` is false, publish the verify report yourself, as that skill says, then watch CI.
 - `rebaseConflicts` is true when an agent resolved rebase conflicts by hand. Read the resolution before you hand off.
+- `botUnanswered` lists each finding a review bot left on the PR that the run couldn't answer. Answer each one in its thread. Once CI is green, the run answers the rest itself: the builder checks each bot finding against the code, fixes the valid ones and replies as the finding asks, for at most 2 rounds. It never asks a bot to review again.
 
 The branch and the worktree stay in place after every result. Remove them once the PR merges.
 
