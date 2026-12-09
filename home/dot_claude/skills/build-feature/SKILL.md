@@ -7,7 +7,7 @@ description: Runs the build-feature workflow, which takes an agreed plan to a CI
 
 Run the `build-feature` workflow to take an agreed plan to a CI-green PR. The run can't stop to ask you anything, so its agents guess each decision the plan leaves out.
 
-Hand the user the PR link, or the run's `status` and what you did about it, with the risks the review accepted. You're done when the PR is open with green CI and each thread in `botUnanswered` has an answer, or when a row of the [result table](#act-on-the-result) tells you to hand the failure to the user and you have.
+Hand the user the PR link, or the run's `status` and what you did about it, with the risks the review accepted. You're done when the PR is open with green CI and you've answered each thread in `botUnanswered`, or when a row of the [result table](#act-on-the-result) tells you to hand the failure to the user and you have.
 
 ## Key rules
 
@@ -58,7 +58,7 @@ Pass a Claude model, a model family the `codex` CLI runs, or a `codex` model ID 
 - **Review.** The review model answers second-opinion's code-review template, filled with the repo's rules, the engineering principles and the plan's accepted risks. The builder model fixes each defect it reproduces, accepts each risk that passes the risk test, and cuts or answers anything unneeded. The review model re-checks the fix diff once.
 - **Doc check.** A fresh reader cold-reads each group of up to 20 changed docs, and one more agent fixes what it found, deslops and commits. That is the PR's one cold read: the CI fixer deslops its own doc lines and gets no second read. The run takes the Deslop and Cold read hashes from `git log` after each push.
 - **Verify.** In a repo with a verify skill, the builder verifies its change, and the run publishes the report once the PR is open.
-- **Bot review.** Once CI is green, the run collects the open review threads that bots, such as a code review service, left on the PR. The builder model checks each finding against the code, fixes the valid ones, and replies in each thread. When a finding lists the replies it accepts, such as `fixed` or `not-a-defect`, the reply starts with one of them; otherwise it starts with `**Claude:**`. A bot that posts after this stage gets no answer from the run. After each push, the run watches CI again, for at most 2 rounds. The run never asks a bot to review again.
+- **Bot review.** Once CI is green, the run collects the open review threads that bots, such as a code review service, left on the PR. The builder model checks each finding against the code, fixes the valid ones, and replies in each thread. When the bot accepts only certain replies, such as `fixed` or `not-a-defect`, the builder starts its reply with one of them, and otherwise with `**Claude:**`. The run doesn't answer a bot that posts after this stage. After each push, the run watches CI again, for at most 2 rounds. The run never asks a bot to review again.
 
 ## Act on the result
 
