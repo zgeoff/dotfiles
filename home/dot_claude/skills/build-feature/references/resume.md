@@ -8,7 +8,7 @@ Resume a run that ended `blocked` or `failed`, or one you stopped to change its 
 
 On a resume, the Workflow tool replays each agent's cached result up to the first agent whose prompt or options changed, then runs that agent and every later one. An agent that ended `blocked` replays too, so a resume with the same `args` ends `blocked` again.
 
-To get past a block, leave `plan` as it was, and put what changed in `resumeNotes`, such as the fix you made. Set `resumeFrom` to the result's `stage`, or to an earlier stage when the fix changes what an earlier stage did. The notes reach every prompt of that stage and the later ones, except the cold reader's and the answer writer's, which stay blind. Every earlier stage replays.
+To get past a block, leave `plan` as it was, and put what changed in `resumeNotes`, such as the fix you made. Set `resumeFrom` to the result's `stage`, or to an earlier stage when the fix changes what an earlier stage did. The notes reach every prompt of that stage and the later ones, except the prompts of the doc check's two blind agents: the one that cold-reads the docs, and the one that writes the answers the docs should give. Every earlier stage replays.
 
 On a second resume, keep `resumeFrom`, and add lines to the end of the same notes: any change to them reruns the run from that stage.
 
