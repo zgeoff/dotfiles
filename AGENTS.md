@@ -54,7 +54,11 @@ lefthook.yml          the pre-push hook: the chex baseline, which bun install se
   `not available, skipped`.
 - Tools rewrite some managed files. The `modify_` scripts own only some keys of
   `~/.claude/settings.json`, `~/.codex/config.toml` and `~/.config/atc/config.json`. Leave the rest
-  (tokens, trust, MCP paths, atc targets and agents) to the machine.
+  (tokens, trust, atc targets and agents) to the machine.
+- On a personal machine you do not use for work, manage MCP servers in Claude Code at user scope.
+  When you apply the dotfiles, you replace the Codex server list and settings with those from
+  Claude Code.
+  On other machines, manage Codex servers separately.
 
 ## Limits
 

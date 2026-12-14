@@ -1,8 +1,7 @@
 #!/bin/sh
 # chezmoi owns the root keys and the [sandbox_workspace_write], [features],
-# [agents], and [tui] tables below. Every other table stays as Codex or the
-# machine wrote it: [projects.*] trust, [hooks.state.*] hashes, [mcp_servers.*]
-# (machine-specific paths), and [tui.model_availability_nux].
+# [agents], and [tui] tables below. On personal machines without work settings,
+# manage MCP servers in Claude Code. Leave project trust, hook hashes and other tables to Codex.
 set -eu
 cat <<'TOML'
 model_context_window = 600000
@@ -47,14 +46,70 @@ terminal_title = ["spinner", "project", "branch"]
 screen_reader_detection_done = true
 TOML
 
+owned='sandbox_workspace_write|features|agents|tui'
+{{- if and (hasKey . "personal") .personal (not (get . "work")) }}
+# Read only user-scope servers. A machine can have Codex before Claude Code.
+if [ -f "$HOME/.claude.json" ]; then
+  # Look headers up at request time. Bind the lookup to the original URL so
+  # changing a server's destination never sends new headers to its old host.
+  servers=$(jq -rs --arg lookup '.mcpServers[$name] | select(.url == $url) | .headers // error("missing headers")' -f /dev/stdin "$HOME/.claude.json" <<'JQ'
+def field($key; $value): "\($key) = \($value | tojson)";
+def settings($name):
+  if any((.command, .args[]?, .url, .headersHelper) | strings;
+      test("^-H|(?i)--header|authorization[ :]|bearer |(--|[?&])(access[-_]token|token|api[-_]?key|key|secret|password)([= ]|$)|://[^/]+@")) then
+    error("Use a launcher or header helper for \($name) instead of inline credentials")
+  elif (.type // "stdio") == "stdio" and (.command | type == "string") then
+    if (.env // {} | length) > 0 then
+      error("Use a launcher for \($name) instead of copying environment values")
+    else
+      field("command"; .command), field("args"; .args // [])
+    end
+  elif .type == "http" and (.url | type == "string") then
+    field("url"; .url),
+    (if .headers and .headersHelper then error("Choose one header source for \($name)")
+     elif .headers then
+       (["jq", "-ec", "--arg", "name", $name, "--arg", "url", .url, $lookup] | @sh) as $cmd |
+       field("http_headers_helper"; $cmd + " \"$HOME/.claude.json\"")
+     elif .headersHelper then field("http_headers_helper"; .headersHelper)
+     else empty end),
+    (if .oauth.clientId then field("oauth.client_id"; .oauth.clientId) else empty end),
+    (if .oauth.callbackPort then field("oauth.callback_port"; .oauth.callbackPort) else empty end)
+  else error("Unsupported Claude Code MCP server: \($name)") end;
+
+if length != 1 then error("Expected one Claude Code config")
+elif .[0].mcpServers == null then empty
+elif (.[0].mcpServers | type) != "object" then error("Expected a Claude Code server map")
+elif .[0].mcpServers == {} then "[mcp_servers]"
+else .[0].mcpServers | to_entries | sort_by(.key)[] | .key as $name |
+  "[mcp_servers.\(.key | tojson)]", (.value | settings($name)), ""
+end
+JQ
+  )
+  if [ -n "$servers" ]; then
+    printf '\n%s\n' "$servers"
+    owned="$owned"'|mcp_servers([[:space:]]*[.].*)?'
+  fi
+fi
+{{- end }}
+
 # Keep every table chezmoi does not own: drop the root section (everything
 # before the first header) and the owned tables, which chezmoi owns whole.
 # Lines inside a ''' or """ string never count as headers.
 input=$(cat)
+owned_header="^[[:space:]]*\\[[[:space:]]*($owned)[[:space:]]*\\][[:space:]]*(#.*)?$"
+export owned_header
 out=$(printf '%s\n' "$input" | awk -v sq="'''" -v dq='"""' '
   !ml && /^[ \t]*\[/ {
     started = 1
-    skip = ($0 ~ /^[ \t]*\[[ \t]*(sandbox_workspace_write|features|agents|tui)[ \t]*\][ \t]*(#.*)?$/)
+    skip = ($0 ~ ENVIRON["owned_header"])
+    mcp = skip && /^[[:space:]]*\[[[:space:]]*mcp_servers/
+    parent = mcp && /^[[:space:]]*\[[[:space:]]*mcp_servers[[:space:]]*\]/
+  }
+  mcp && ((parent && /^[[:space:]]*[^[:space:]#\[]/) ||
+          /^[[:space:]]*["\047]?(enabled|enabled_tools|disabled_tools|tools|default_tools_approval_mode)["\047]?[[:space:]]*[.=]/ ||
+          /^[[:space:]]*\[.*[.][[:space:]]*(tools|"tools"|\047tools\047)[[:space:]]*[.\]]/) {
+    print "Review Codex MCP tool restrictions before replacing the server list" > "/dev/stderr"
+    exit 1
   }
   started && !skip { print }
   {
@@ -78,7 +133,7 @@ out=$(printf '%s\n' "$input" | awk -v sq="'''" -v dq='"""' '
 # tracker ever misreads the input, chezmoi aborts instead of dropping tables.
 printf '%s\n' "$input" \
   | grep -E '^[[:space:]]*\[' \
-  | grep -vE '^[[:space:]]*\[[[:space:]]*(sandbox_workspace_write|features|agents|tui)[[:space:]]*\][[:space:]]*(#.*)?$' \
+  | grep -vE "$owned_header" \
   | while IFS= read -r header; do
       printf '%s\n' "$out" | grep -qxF -- "$header" || {
         echo "codex config.toml: would drop table $header; refusing to write" >&2

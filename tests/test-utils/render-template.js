@@ -5,8 +5,10 @@ const nonPersonalBlock =
 const decryptedInclude =
   /\{\{ joinPath \.chezmoi\.sourceDir "([^"]+)" \| include \| decrypt \| trim \}\}/g;
 
-export function renderTemplate(template, { homeDir, personal, decrypted }) {
+export function renderTemplate(template, { homeDir, personal, work, decrypted }) {
   const rendered = template
+    .replace(/\s*\{\{- if and \(hasKey \. "personal"\) \.personal \(not \(get \. "work"\)\) \}\}([\s\S]*?)\s*\{\{- end \}\}/g,
+      (_block, body) => (personal && !work ? body : ''))
     .replace(personalOnlyBlock, (_block, body) => (personal ? body : ''))
     .replace(nonPersonalBlock, (_block, body) => (personal ? '' : body))
     .replace(decryptedInclude, (directive, path) => {
