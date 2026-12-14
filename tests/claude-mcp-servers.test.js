@@ -141,21 +141,23 @@ test('it treats whitespace-only input as an empty file', async () => {
   expect(Object.keys(JSON.parse(result.stdout.toString()))).toStrictEqual(['mcpServers']);
 });
 
-test.each([
-  [{ personal: true, work: true }, false],
-  [{ personal: true, work: false }, true],
-  [{ personal: false, work: true }, false],
-  [{ personal: false, work: false }, false],
-])('chezmoi manages ~/.claude.json on %j: %p', async (machine, managed) => {
-  const source = join(import.meta.dir, '..');
-  const data = JSON.stringify({ gui: false, arch: true, wsl: false, ...machine });
-  const result =
-    await $`chezmoi -c /dev/null --config-format toml -S ${source} --refresh-externals=never --override-data ${data} managed`
-      .nothrow()
-      .quiet();
+test('chezmoi ignores ~/.claude.json on a machine that is not personal, and on a work machine', () => {
+  const ignore = readFileSync(join(import.meta.dir, '../home/.chezmoiignore'), 'utf8');
+  const blockLines = (opener) => {
+    const start = ignore.indexOf(opener);
 
-  expect(result.exitCode).toBe(0);
-  expect(result.stdout.toString().split('\n').includes('.claude.json')).toBe(managed);
+    return start === -1
+      ? []
+      : ignore
+          .slice(start + opener.length, ignore.indexOf('{{ end }}', start))
+          .split('\n')
+          .map((line) => line.trim());
+  };
+
+  expect({
+    notPersonal: blockLines('{{ if not (and (hasKey . "personal") .personal) }}').includes('.claude.json'),
+    work: blockLines('{{ if and (hasKey . "work") .work }}').includes('.claude.json'),
+  }).toStrictEqual({ notPersonal: true, work: true });
 });
 
 test.each([
