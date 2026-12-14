@@ -65,7 +65,7 @@ test('sync personal servers from the user scope and remove stale entries on the 
   const first = (await ctx.render(live)).text();
   expect(TOML.parse(first).mcp_servers).toStrictEqual({
     'road-map': { command: 'map', args: ['--label', 'a "bend"'] },
-    lake: { url: 'https://lake.example/mcp', oauth: { client_id: 'canoe', callback_port: 12991 } },
+    lake: { url: 'https://lake.example/mcp', oauth: { client_id: 'canoe', callback_port: 12991, callback_url: 'http://localhost:12991/callback' } },
     hill: { url: 'https://hill.example', http_headers_helper: '/opt/hill' },
   });
   expect((await ctx.render(first)).text()).toBe(first);
