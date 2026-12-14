@@ -1,0 +1,85 @@
+#!/bin/sh
+# ~/.claude.json holds project state, OAuth sessions and caches that Claude Code
+# rewrites constantly, so chezmoi owns only the user-scope MCP servers named below.
+# On a personal machine without work settings, chezmoi sets each of them under
+# mcpServers and replaces that server's whole entry. Every other server and every
+# other key stays as Claude Code wrote it. On any other machine, this script
+# prints the live file back unchanged.
+# The live file keeps a server you take off this list: remove it there by hand.
+# When every owned server already matches, this script prints the live file
+# byte-for-byte, so chezmoi leaves it alone. Quit Claude Code sessions before you
+# apply a change to the list, because a session that saves during the apply can
+# lose the change.
+# Set pixellab, blender and pencil by hand on each machine. The pixellab entry
+# holds an API key, and blender and pencil run Windows executables that only one
+# WSL machine has.
+# chezmoi applies targets in name order, so ~/.claude.json comes before
+# ~/.codex/config.toml. dot_codex/modify_private_config.toml.tmpl then copies
+# every server in the live file, hand-set ones included, so one apply brings
+# both up to date.
+set -eu
+manage=false
+{{- if and (hasKey . "personal") .personal (not (get . "work")) }}
+manage=true
+{{- end }}
+if [ "$manage" != true ]; then
+  exec cat
+fi
+live=$(mktemp)
+trap 'rm -f "$live"' EXIT
+cat > "$live"
+if grep -q '[^[:space:]]' "$live"; then
+  current=$live
+else
+  current=$(mktemp)
+  trap 'rm -f "$live" "$current"' EXIT
+  printf '{}' > "$current"
+fi
+# The home folder reaches jq as a JSON string, so a quote or backslash in it stays escaped.
+home=$(cat <<'HOME'
+{{ .chezmoi.homeDir | toJson }}
+HOME
+)
+# owned is a jq object; it reads the home folder from $home.
+owned=$(cat <<'SERVERS'
+{
+  "atc": { "type": "stdio", "command": "\($home)/.local/bin/atc", "args": ["mcp"], "env": {} },
+  "atc-geoffcloud": { "type": "stdio", "command": "atc", "args": ["--daemon", "geoffcloud", "mcp"], "env": {} },
+  "linear-server": { "type": "http", "url": "https://mcp.linear.app/mcp" },
+  "cloudflare": { "type": "http", "url": "https://mcp.cloudflare.com/mcp" },
+  "axiom": {
+    "type": "http",
+    "url": "https://mcp.axiom.co/mcp",
+    "headersHelper": "\($home)/.claude/mcp-helpers/axiom-headers.sh"
+  },
+  "fly": { "type": "stdio", "command": "\($home)/.claude/mcp-helpers/fly-mcp.sh", "args": [] },
+  "neon": { "type": "http", "url": "https://mcp.neon.tech/mcp?readonly=true&roleName=mcp_ro" },
+  "grafana": { "type": "stdio", "command": "\($home)/.claude/mcp-helpers/grafana-mcp.sh", "args": [] },
+  "impz": {
+    "type": "http",
+    "url": "https://impz.geoff.cloud/mcp",
+    "oauth": { "clientId": "iQgUR62YVJAITHaEvWJu1bHvb4LQHxQh", "callbackPort": 33418 }
+  },
+  "pepys": {
+    "type": "http",
+    "url": "https://pepys.geoff.cloud/mcp",
+    "oauth": { "clientId": "EtREy0MTIh0p9NvZjaI6WTLb0PeQ1eN4", "callbackPort": 33418 }
+  },
+  "boxxy": {
+    "type": "http",
+    "url": "https://boxxy.geoff.cloud/mcp",
+    "oauth": { "clientId": "YFz4OYUJujNweN1RjJymJTZym6l3hj86", "callbackPort": 33418 }
+  }
+}
+SERVERS
+)
+wanted=$(jq -n --argjson home "$home" "$owned")
+if [ "$current" = "$live" ] &&
+  jq -e --argjson wanted "$wanted" \
+    '(.mcpServers // {}) as $servers | all($wanted | to_entries[]; $servers[.key] == .value)' \
+    "$live" > /dev/null; then
+  # cat, not exec cat, so the EXIT trap still removes the temp file
+  cat "$live"
+  exit 0
+fi
+jq --indent 2 --argjson wanted "$wanted" '.mcpServers = ((.mcpServers // {}) + $wanted)' "$current"
