@@ -17,7 +17,7 @@ home/                 chezmoi source state; each name maps to its target through
   dot_codex/          ~/.codex: global rules and config
   dot_local/bin/      personal CLIs
   modify_private_dot_claude.json.tmpl
-                      ~/.claude.json: owns the personal user-scope MCP servers
+                      ~/.claude.json: the personal user-scope MCP servers
 tests/                bun tests for the CLIs, the Claude skills and workflow, the modify_ scripts
                       and the split between personal machines and the rest
 .github/ci.yml        the package scripts CI runs on each PR and each main run
@@ -54,17 +54,22 @@ lefthook.yml          the pre-push hook: the chex baseline, which bun install se
 - A package script re-runs when its manifest changes. The Yayfile sync installs only the packages
   the repos offer and skips the rest. When a package seems absent, check the sync's stderr for
   `not available, skipped`.
-- Tools rewrite some managed files. The `modify_` scripts own only some keys of
-  `~/.claude.json`, `~/.claude/settings.json`, `~/.codex/config.toml` and `~/.config/atc/config.json`. Leave the rest
+- Tools rewrite some managed files. The `modify_` scripts own only some keys of `~/.claude.json`,
+  `~/.claude/settings.json`, `~/.codex/config.toml` and `~/.config/atc/config.json`. Leave the rest
   (tokens, trust, atc targets and agents) to the machine.
-- On a personal machine you do not use for work, manage MCP servers in
-  `home/modify_private_dot_claude.json.tmpl`. It sets each listed server in `~/.claude.json` and
-  leaves the rest of that file alone, and writes the file only when a listed server changes. Quit
-  Claude Code sessions before applying such a change: a save during the apply can be lost. Add a
-  server there, not in the live file. A server missing
-  from the list, such as pixellab, blender or pencil, stays as the machine has it. The same apply
-  then copies the list into `~/.codex/config.toml`, replacing the Codex server list and settings.
-  On other machines, manage Codex servers separately.
+- On a personal machine with no work settings, add or change a user-scope MCP server in
+  `home/modify_private_dot_claude.json.tmpl`, never in the live `~/.claude.json`. An apply replaces
+  each listed server's entry whole and leaves every other server and key alone.
+- chezmoi writes `~/.claude.json` only when a listed entry differs. Quit Claude Code sessions
+  before you apply a change to the list: a session that saves during the apply can lose the change.
+- When you take a server off the list, the live file keeps it. Remove it there by hand.
+- Set pixellab, blender and pencil by hand in the live file on each machine. The pixellab entry
+  holds an API key, and blender and pencil run Windows executables that only one WSL machine has.
+- chezmoi applies targets in name order, so `~/.claude.json` comes before `~/.codex/config.toml`.
+  The same apply copies every server in the live `~/.claude.json`, hand-set ones included, into the
+  Codex config and replaces its server tables.
+- On other machines, chezmoi leaves `~/.claude.json` untouched. Manage Codex servers there
+  separately.
 
 ## Limits
 

@@ -1,8 +1,10 @@
 #!/bin/sh
 # chezmoi owns the root keys and the [sandbox_workspace_write], [features],
 # [agents], and [tui] tables below. On personal machines without work settings,
-# it copies the MCP servers from ~/.claude.json, which modify_private_dot_claude.json.tmpl
-# manages. chezmoi applies ~/.claude.json first, so one apply updates both.
+# this script copies every MCP server in the live ~/.claude.json, both the ones
+# modify_private_dot_claude.json.tmpl sets and the ones set by hand. chezmoi
+# applies targets in name order, so ~/.claude.json comes first and one apply
+# updates both.
 # Leave project trust, hook hashes and other tables to Codex.
 set -eu
 cat <<'TOML'

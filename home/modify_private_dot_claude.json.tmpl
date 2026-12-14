@@ -3,18 +3,20 @@
 # rewrites constantly, so chezmoi owns only the user-scope MCP servers named below.
 # On a personal machine without work settings, chezmoi sets each of them under
 # mcpServers and replaces that server's whole entry. Every other server and every
-# other key stays as Claude Code wrote it. On any other machine, chezmoi prints the
-# live file back unchanged.
-# Removing a server from this list does not remove it from the live file.
-# When every owned server already matches, the script prints the live file
-# byte-for-byte, so chezmoi leaves it alone. It writes the file only when the
-# owned list changes: quit Claude Code sessions before applying such a change,
-# because a save that lands during the apply can be lost.
-# Each machine sets pixellab (its entry holds an API key), and blender and pencil
-# (they run Windows executables that exist on one WSL machine) by hand.
+# other key stays as Claude Code wrote it. On any other machine, this script
+# prints the live file back unchanged.
+# The live file keeps a server you take off this list: remove it there by hand.
+# When every owned server already matches, this script prints the live file
+# byte-for-byte, so chezmoi leaves it alone. Quit Claude Code sessions before you
+# apply a change to the list, because a session that saves during the apply can
+# lose the change.
+# Set pixellab, blender and pencil by hand on each machine. The pixellab entry
+# holds an API key, and blender and pencil run Windows executables that only one
+# WSL machine has.
 # chezmoi applies targets in name order, so ~/.claude.json comes before
-# ~/.codex/config.toml, whose modify script copies these servers: one apply
-# brings both up to date.
+# ~/.codex/config.toml. dot_codex/modify_private_config.toml.tmpl then copies
+# every server in the live file, hand-set ones included, so one apply brings
+# both up to date.
 set -eu
 manage=false
 {{- if and (hasKey . "personal") .personal (not (get . "work")) }}
