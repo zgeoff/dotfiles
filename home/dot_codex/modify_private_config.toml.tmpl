@@ -73,7 +73,10 @@ def settings($name):
      elif .headersHelper then field("http_headers_helper"; .headersHelper)
      else empty end),
     (if .oauth.clientId then field("oauth.client_id"; .oauth.clientId) else empty end),
-    (if .oauth.callbackPort then field("oauth.callback_port"; .oauth.callbackPort) else empty end)
+    (if .oauth.callbackPort then
+       field("oauth.callback_port"; .oauth.callbackPort),
+       field("oauth.callback_url"; "http://localhost:\(.oauth.callbackPort)/callback")
+     else empty end)
   else error("Unsupported Claude Code MCP server: \($name)") end;
 
 if length != 1 then error("Expected one Claude Code config")
