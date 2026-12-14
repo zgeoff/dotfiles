@@ -20,21 +20,30 @@ if [ "$manage" != true ]; then
   exec cat
 fi
 current=$(cat)
-[ -n "$current" ] || current='{}'
+case $current in
+  *[![:space:]]*) ;;
+  *) current='{}' ;;
+esac
+# The home folder reaches jq as a JSON string, so a quote or backslash in it stays escaped.
+home=$(cat <<'HOME'
+{{ .chezmoi.homeDir | toJson }}
+HOME
+)
+# owned is a jq object; it reads the home folder from $home.
 owned=$(cat <<'SERVERS'
 {
-  "atc": { "type": "stdio", "command": "{{ .chezmoi.homeDir }}/.local/bin/atc", "args": ["mcp"], "env": {} },
+  "atc": { "type": "stdio", "command": "\($home)/.local/bin/atc", "args": ["mcp"], "env": {} },
   "atc-geoffcloud": { "type": "stdio", "command": "atc", "args": ["--daemon", "geoffcloud", "mcp"], "env": {} },
   "linear-server": { "type": "http", "url": "https://mcp.linear.app/mcp" },
   "cloudflare": { "type": "http", "url": "https://mcp.cloudflare.com/mcp" },
   "axiom": {
     "type": "http",
     "url": "https://mcp.axiom.co/mcp",
-    "headersHelper": "{{ .chezmoi.homeDir }}/.claude/mcp-helpers/axiom-headers.sh"
+    "headersHelper": "\($home)/.claude/mcp-helpers/axiom-headers.sh"
   },
-  "fly": { "type": "stdio", "command": "{{ .chezmoi.homeDir }}/.claude/mcp-helpers/fly-mcp.sh", "args": [] },
+  "fly": { "type": "stdio", "command": "\($home)/.claude/mcp-helpers/fly-mcp.sh", "args": [] },
   "neon": { "type": "http", "url": "https://mcp.neon.tech/mcp?readonly=true&roleName=mcp_ro" },
-  "grafana": { "type": "stdio", "command": "{{ .chezmoi.homeDir }}/.claude/mcp-helpers/grafana-mcp.sh", "args": [] },
+  "grafana": { "type": "stdio", "command": "\($home)/.claude/mcp-helpers/grafana-mcp.sh", "args": [] },
   "impz": {
     "type": "http",
     "url": "https://impz.geoff.cloud/mcp",
@@ -53,4 +62,4 @@ owned=$(cat <<'SERVERS'
 }
 SERVERS
 )
-printf '%s' "$current" | jq --indent 2 --argjson owned "$owned" '.mcpServers = ((.mcpServers // {}) + $owned)'
+printf '%s' "$current" | jq --indent 2 --argjson home "$home" ".mcpServers = ((.mcpServers // {}) + $owned)"

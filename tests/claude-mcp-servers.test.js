@@ -25,6 +25,7 @@ function setupTest() {
   const claudeTemplate = source('modify_private_dot_claude.json.tmpl');
 
   return {
+    claudeTemplate,
     applyClaude: (live, machine) => {
       const script = renderTemplate(claudeTemplate, { homeDir, ...machine });
 
@@ -121,4 +122,38 @@ test('the Codex config lists the servers the Claude script owns', async () => {
   expect(Object.keys(codex.mcp_servers).sort()).toStrictEqual([...ownedNames].sort());
   expect(codex.mcp_servers.boxxy.url).toBe('https://boxxy.geoff.cloud/mcp');
   expect(codex.mcp_servers.fly.command).toBe(`${homeDir}/.claude/mcp-helpers/fly-mcp.sh`);
+});
+
+test('it sets the owned servers when the home folder holds a quote or a backslash', async () => {
+  const ctx = setupTest();
+  const quirkyHome = '/Users/qa"lab\\kite';
+  const script = renderTemplate(ctx.claudeTemplate, { homeDir: quirkyHome, ...personal });
+  const result = await $`sh -c ${script} < ${new Response('{}')}`.nothrow().quiet();
+
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout.toString()).mcpServers.atc.command).toBe(`${quirkyHome}/.local/bin/atc`);
+});
+
+test('it treats whitespace-only input as an empty file', async () => {
+  const ctx = setupTest();
+  const result = await ctx.applyClaude(' \t\n', personal);
+
+  expect(Object.keys(JSON.parse(result.stdout.toString()))).toStrictEqual(['mcpServers']);
+});
+
+test.each([
+  [{ personal: true, work: true }, false],
+  [{ personal: true, work: false }, true],
+  [{ personal: false, work: true }, false],
+  [{ personal: false, work: false }, false],
+])('chezmoi manages ~/.claude.json on %j: %p', async (machine, managed) => {
+  const source = join(import.meta.dir, '..');
+  const data = JSON.stringify({ gui: false, arch: true, wsl: false, ...machine });
+  const result =
+    await $`chezmoi -c /dev/null --config-format toml -S ${source} --refresh-externals=never --override-data ${data} managed`
+      .nothrow()
+      .quiet();
+
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString().split('\n').includes('.claude.json')).toBe(managed);
 });

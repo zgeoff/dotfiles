@@ -18,6 +18,7 @@ export function renderTemplate(template, { homeDir, personal, work, decrypted })
 
       return decrypted[path].trim();
     })
+    .replaceAll('{{ .chezmoi.homeDir | toJson }}', JSON.stringify(homeDir))
     .replaceAll('{{ .chezmoi.homeDir }}', homeDir);
   const leftover = rendered.match(/\{\{[\s\S]*?\}\}/);
 

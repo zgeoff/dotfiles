@@ -63,6 +63,11 @@ packages/**
 .config/atc/config.json
 {{ end }}
 
+{{ if and (hasKey . "work") .work }}
+# a machine with work settings keeps ~/.claude.json untouched, even when it is also personal
+.claude.json
+{{ end }}
+
 {{ if not (and (hasKey . "work") .work) }}
 # the verb table for repos with no code-style skill; work machines only
 .agents/skills/function-naming
