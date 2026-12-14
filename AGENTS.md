@@ -59,7 +59,9 @@ lefthook.yml          the pre-push hook: the chex baseline, which bun install se
   (tokens, trust, atc targets and agents) to the machine.
 - On a personal machine you do not use for work, manage MCP servers in
   `home/modify_private_dot_claude.json.tmpl`. It sets each listed server in `~/.claude.json` and
-  leaves the rest of that file alone. Add a server there, not in the live file. A server missing
+  leaves the rest of that file alone, and writes the file only when a listed server changes. Quit
+  Claude Code sessions before applying such a change: a save during the apply can be lost. Add a
+  server there, not in the live file. A server missing
   from the list, such as pixellab, blender or pencil, stays as the machine has it. The same apply
   then copies the list into `~/.codex/config.toml`, replacing the Codex server list and settings.
   On other machines, manage Codex servers separately.

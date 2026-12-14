@@ -157,3 +157,34 @@ test.each([
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString().split('\n').includes('.claude.json')).toBe(managed);
 });
+
+test.each([
+  ['with a trailing newline', '\n'],
+  ['without a trailing newline', ''],
+])('it prints a file whose owned servers already match byte for byte, %s', async (_name, ending) => {
+  const ctx = setupTest();
+  const merged = await ctx.applyClaude('{}', personal);
+  const servers = JSON.parse(merged.stdout.toString()).mcpServers;
+  const live = `{"projects":{"/tmp/orchard":{"allowedTools":["Read"]}},\n    "mcpServers":   ${JSON.stringify({
+    ...servers,
+    pixellab: { type: 'http', url: 'https://pixels.example/mcp' },
+  })},"oauthAccount":{"emailAddress":"wren@example.com"}}${ending}`;
+
+  const result = await ctx.applyClaude(live, personal);
+
+  expect({ exitCode: result.exitCode, stdout: result.stdout.toString() }).toStrictEqual({ exitCode: 0, stdout: live });
+});
+
+test('it rewrites a file whose owned server is stale, even when the rest matches', async () => {
+  const ctx = setupTest();
+  const merged = await ctx.applyClaude('{}', personal);
+  const servers = JSON.parse(merged.stdout.toString()).mcpServers;
+  const live = JSON.stringify({
+    mcpServers: { ...servers, boxxy: { ...servers.boxxy, oauth: { clientId: 'old-client-0000', callbackPort: 33418 } } },
+  });
+
+  const result = await ctx.applyClaude(live, personal);
+
+  expect(result.stdout.toString()).not.toBe(live);
+  expect(JSON.parse(result.stdout.toString()).mcpServers.boxxy.oauth.clientId).toBe('YFz4OYUJujNweN1RjJymJTZym6l3hj86');
+});

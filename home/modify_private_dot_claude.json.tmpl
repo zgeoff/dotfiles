@@ -6,6 +6,10 @@
 # other key stays as Claude Code wrote it. On any other machine, chezmoi prints the
 # live file back unchanged.
 # Removing a server from this list does not remove it from the live file.
+# When every owned server already matches, the script prints the live file
+# byte-for-byte, so chezmoi leaves it alone. It writes the file only when the
+# owned list changes: quit Claude Code sessions before applying such a change,
+# because a save that lands during the apply can be lost.
 # Each machine sets pixellab (its entry holds an API key), and blender and pencil
 # (they run Windows executables that exist on one WSL machine) by hand.
 # chezmoi applies targets in name order, so ~/.claude.json comes before
@@ -19,11 +23,16 @@ manage=true
 if [ "$manage" != true ]; then
   exec cat
 fi
-current=$(cat)
-case $current in
-  *[![:space:]]*) ;;
-  *) current='{}' ;;
-esac
+live=$(mktemp)
+trap 'rm -f "$live"' EXIT
+cat > "$live"
+if grep -q '[^[:space:]]' "$live"; then
+  current=$live
+else
+  current=$(mktemp)
+  trap 'rm -f "$live" "$current"' EXIT
+  printf '{}' > "$current"
+fi
 # The home folder reaches jq as a JSON string, so a quote or backslash in it stays escaped.
 home=$(cat <<'HOME'
 {{ .chezmoi.homeDir | toJson }}
@@ -62,4 +71,13 @@ owned=$(cat <<'SERVERS'
 }
 SERVERS
 )
-printf '%s' "$current" | jq --indent 2 --argjson home "$home" ".mcpServers = ((.mcpServers // {}) + $owned)"
+wanted=$(jq -n --argjson home "$home" "$owned")
+if [ "$current" = "$live" ] &&
+  jq -e --argjson wanted "$wanted" \
+    '(.mcpServers // {}) as $servers | all($wanted | to_entries[]; $servers[.key] == .value)' \
+    "$live" > /dev/null; then
+  # cat, not exec cat, so the EXIT trap still removes the temp file
+  cat "$live"
+  exit 0
+fi
+jq --indent 2 --argjson wanted "$wanted" '.mcpServers = ((.mcpServers // {}) + $wanted)' "$current"
