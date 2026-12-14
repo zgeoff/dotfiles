@@ -57,6 +57,8 @@ packages/**
 # MCP headers helpers read the personal 1Password account
 .claude/mcp-helpers
 .claude/mcp-helpers/**
+# the personal MCP servers in ~/.claude.json
+.claude.json
 # points each Claude session that atc starts at the personal file drop
 .config/atc/config.json
 {{ end }}
