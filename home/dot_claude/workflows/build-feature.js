@@ -53,15 +53,21 @@ const DOC_GROUP_SIZE = 20;
 const COLD_READ_SUBJECT = 'docs: fix what the cold read found and deslop the changed docs';
 
 const MODEL_RULE = `a Claude model (${CLAUDE_MODELS.join(', ')}), a model family the codex CLI runs (${CODEX_FAMILIES.join(', ')}) or a codex CLI model ID such as gpt-6.2-sol`;
-const ARGS_USAGE = `{ plan: string, branch: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], builderModel?: model, review?: model | "none", resumeNotes?: string, resumeFrom?: ${STAGES.map((s) => `"${s}"`).join(' | ')} }, where a model is ${MODEL_RULE}`;
+const ARGS_USAGE = `{ plan: string, branch: string, repo: string, base?: string, issue?: number, prNumber?: number, verifyCommands?: string[], builderModel?: model, review?: model | "none", resumeNotes?: string, resumeFrom?: ${STAGES.map((s) => `"${s}"`).join(' | ')} }, where a model is ${MODEL_RULE}`;
 
 const parsedArgs = typeof args === 'string' ? JSON.parse(args) : args;
 
 if (!parsedArgs || !parsedArgs.plan || !parsedArgs.branch) {
   throw new Error(`build-feature requires args: ${ARGS_USAGE}`);
 }
+// A workflow's agents start in the session's folder, which can be another repo,
+// so every path the prompts name is built from the repo's absolute path.
+if (typeof parsedArgs.repo !== 'string' || !parsedArgs.repo.startsWith('/')) {
+  throw new Error(`build-feature: repo must be the absolute path of the repo's main checkout, got ${JSON.stringify(parsedArgs.repo)}`);
+}
 
 const { plan, branch, issue, prNumber, verifyCommands, resumeNotes, resumeFrom } = parsedArgs;
+const repo = parsedArgs.repo.replace(/\/+$/, '');
 const base = parsedArgs.base || 'main';
 const builderModel = parsedArgs.builderModel === undefined ? 'sonnet' : parsedArgs.builderModel;
 const reviewer = parsedArgs.review === undefined ? 'sol' : parsedArgs.review;
@@ -84,7 +90,7 @@ if (resumeFrom && !STAGES.includes(resumeFrom)) {
   throw new Error(`build-feature: resumeFrom must be one of ${STAGES.join(', ')}, got ${JSON.stringify(resumeFrom)}`);
 }
 
-const worktree = `.worktrees/${branch}`;
+const worktree = `${repo}/.worktrees/${branch}`;
 // The implement stage writes the plan here once. Every later prompt names the
 // file and never pastes the plan, so a resume replays each finished stage.
 const runDir = `${worktree}/.build-feature`;
@@ -134,7 +140,7 @@ const VISION_SOURCE = `the \`## Vision\` section of AGENTS.md as it stands on or
 /** The ground rules for an agent that changes code. Repo setup comes from the repo's own AGENTS.md and CLAUDE.md. */
 const REPO_RULES = `
 Ground rules for working in this repo:
-- Read AGENTS.md at the repo root, and the agent docs it points to, before you change code, and load the skills it names for this kind of work. Its rules are binding.
+- Read AGENTS.md at the root of the worktree, and the agent docs it points to, before you change code, and load the skills it names for this kind of work. Its rules are binding.
 - Read the repo's vision before you start: ${VISION_SOURCE}. Build within it.
 - Set the worktree up as the repo's docs say: install its dependencies inside the worktree, and start the services its tests need.
 - ${HOOK_RULE}
@@ -471,20 +477,20 @@ function codexModelLine(model) {
 
 /**
  * The prompt for the haiku agent that hands one builder step to Codex. Codex
- * runs from the repo root, as a Claude builder does, so the step prompt's
- * worktree paths resolve. Its sandbox keeps the git folder read-only, so each
+ * runs from the repo's main checkout, as a Claude builder does, and the step
+ * prompt names the worktree by its absolute path. Its sandbox keeps the git folder read-only, so each
  * commit goes through the user's Codex approvals. The prompt goes in through
  * stdin, because a long plan or CI log can pass the limit on one argument.
  */
 function codexBuilderPrompt(prompt, schema) {
   return `Hand one step of a feature build to Codex, and return Codex's reply. Do not do the step yourself, read the code, or change any file in the worktree.
 
-1. From the repo root, run \`git fetch origin\`. When ${worktree} does not exist, create it with \`git worktree add ${worktree} -b ${branch} origin/${base}\`, or with \`git worktree add ${worktree} ${branch}\` when the branch already exists.
+1. Run \`git -C ${repo} fetch origin\`. When ${worktree} does not exist, create it with \`git -C ${repo} worktree add ${worktree} -b ${branch} origin/${base}\`, or with \`git -C ${repo} worktree add ${worktree} ${branch}\` when the branch already exists.
 2. ${codexModelLine(builderModel)} When it is empty, return status=blocked with blockedReason "Codex builder failed: no Codex model in the ${builderModel} family", summary "Codex did not finish the step" and every other required field empty, and stop.
 3. Make a scratch folder outside the repo with \`mktemp -d\`. Write the step's prompt, the text between the PROMPT markers below, to \`prompt.md\` in it, byte for byte. Write the schema, the JSON between the SCHEMA markers, to \`schema.json\` in it.
-4. From the repo root, start Codex detached with this command, in the foreground. It returns at once and prints Codex's process ID. Put in the absolute repo root, the scratch folder and the model:
+4. Start Codex detached with this command, in the foreground. It returns at once and prints Codex's process ID. Put in the scratch folder and the model:
 
-   \`nohup sh -c 'timeout -k 60 ${CODEX_BUILD_TIMEOUT_SECONDS} codex exec -C <repo root> -s workspace-write -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json - < <scratch>/prompt.md > <scratch>/codex.log 2>&1; echo $? > <scratch>/exit-code' > /dev/null 2>&1 & echo $!\`
+   \`nohup sh -c 'timeout -k 60 ${CODEX_BUILD_TIMEOUT_SECONDS} codex exec -C ${repo} -s workspace-write -c model=<model> --output-schema <scratch>/schema.json -o <scratch>/reply.json - < <scratch>/prompt.md > <scratch>/codex.log 2>&1; echo $? > <scratch>/exit-code' > /dev/null 2>&1 & echo $!\`
 
 5. Wait for Codex to finish. A build takes from a few minutes to over an hour, and returning early loses the whole step. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
 
@@ -817,7 +823,7 @@ const repoChecks =
 const impl = await runBuilder(
   `Build a feature that has already been planned and agreed. Follow the plan; do not redesign it. When the plan is wrong in a way you can't resolve locally, stop and return status=blocked with the reason, rather than improvising another design. When the plan conflicts with the repo's vision, return status=blocked with the conflict, quoting the plan's line and the vision's, rather than build it.
 ${REPO_RULES}
-Set up: from the repo root, fetch origin and create the worktree when it does not exist (\`git worktree add ${worktree} -b ${branch} origin/${base}\`; when the branch or worktree already exists, reuse it), then set it up as the repo's docs say.
+Set up: run \`git -C ${repo} fetch origin\` and create the worktree when it does not exist (\`git -C ${repo} worktree add ${worktree} -b ${branch} origin/${base}\`; when the branch or worktree already exists, reuse it), then set it up as the repo's docs say.
 
 Before anything else, write the plan below to ${planFile}, byte for byte, replacing any copy already there: every later stage reads the plan from that file. Keep the folder out of git: append the line \`.build-feature/\` to \`$(git -C ${worktree} rev-parse --git-common-dir)/info/exclude\` when that file lacks it, and never commit anything under \`.build-feature/\`.
 

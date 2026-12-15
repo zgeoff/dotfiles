@@ -105,7 +105,7 @@ async function dryRun({ args = {}, scan = plainScan, findings = [], recheck, ci 
     const stub = stubFor(opts.label);
     return typeof stub === 'function' ? stub(opts.label, prompt, opts) : stub;
   };
-  const result = await loadWorkflow()({ plan, branch: 'quota-check', ...args }, agent, (line) => logs.push(line), () => {});
+  const result = await loadWorkflow()({ plan, branch: 'quota-check', repo: '/repo', ...args }, agent, (line) => logs.push(line), () => {});
   const labels = calls.map((c) => c.label);
   const call = (label) => calls.find((c) => c.label === label);
   return { result, calls, labels, logs, call, prompt: (label) => call(label).prompt, models: Object.fromEntries(calls.map((c) => [c.label, c.opts.model])) };
@@ -147,6 +147,18 @@ describe('build-feature args', () => {
     await expect(loadWorkflow()({ branch: 'quota-check' }, async () => null, () => {}, () => {})).rejects.toThrow(
       'resumeFrom?: "implement" | "review" | "doc-check" | "open-pr" | "watch-ci" | "bot-review" }, where a model is a Claude model',
     );
+  });
+
+  test.each([undefined, '', 'nixie', '.', './nixie', 7])('repo %p stops the run at its argument check', async (repo) => {
+    await expect(dryRun({ args: { repo } })).rejects.toThrow("repo must be the absolute path of the repo's main checkout");
+  });
+
+  test('every stage names the worktree by its absolute path, whatever folder the session sits in', async () => {
+    const run = await dryRun({ args: { repo: '/home/sample/projects/kite/' }, scan: docScan, findings: [labelDefect], ci: [red('lint'), green] });
+    expect(run.prompt('implement')).toContain('git -C /home/sample/projects/kite worktree add /home/sample/projects/kite/.worktrees/quota-check -b quota-check origin/main');
+    for (const call of run.calls) {
+      expect(call.prompt).not.toMatch(/(?<![\w./-])\.worktrees\//);
+    }
   });
 
   test('resume notes need a known stage', async () => {
@@ -385,7 +397,7 @@ describe('build-feature implement', () => {
   test('only the implement prompt holds the plan, and it writes it to the plan file', async () => {
     const run = await dryRun({ scan: docScan, findings: [labelDefect], ci: [red('lint'), green] });
     expect(run.calls.filter((c) => c.prompt.includes(plan)).map((c) => c.label)).toEqual(['implement']);
-    expect(run.prompt('implement')).toContain('write the plan below to .worktrees/quota-check/.build-feature/plan.md, byte for byte');
+    expect(run.prompt('implement')).toContain('write the plan below to /repo/.worktrees/quota-check/.build-feature/plan.md, byte for byte');
   });
 
   test('verifyCommands reach the implement prompt', async () => {
@@ -473,7 +485,7 @@ describe('build-feature PR', () => {
     const prompt = run.prompt('open-pr');
     expect(prompt).toContain('- [x] Deslop (<hash>)');
     expect(prompt).toContain("--fixed-strings --grep 'docs: fix what the cold read found and deslop the changed docs' origin/main..HEAD");
-    expect(prompt).toContain('cd .worktrees/quota-check && gh');
+    expect(prompt).toContain('cd /repo/.worktrees/quota-check && gh');
   });
 
   test('a branch with no doc file gets no tick rule', async () => {
@@ -519,7 +531,7 @@ describe('build-feature CI', () => {
     const run = await dryRun();
     const prompt = run.prompt('watch-ci-1');
     expect(prompt).toContain('gh pr checks 7 -R example/shop --watch --interval 60');
-    expect(prompt).toContain('.worktrees/quota-check/.github/workflows');
+    expect(prompt).toContain('/repo/.worktrees/quota-check/.github/workflows');
     expect(prompt).toContain('[ -n "$(gh pr checks 7 -R example/shop 2>/dev/null)" ] && break');
     expect(prompt).not.toMatch(/gh pr (checks|view) 7 --/);
   });

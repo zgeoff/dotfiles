@@ -12,14 +12,14 @@ Hand the user the PR link or the run's `status`, with what the Reply line lists.
 ## Key rules
 
 - [Before you run it](#before-you-run-it): agree the plan, give it an "Accepted risks" section, check that git can sign, and run one PR at a time.
-- [Call it](#call-it): pass the plan and the branch, and a model only when the user names one.
+- [Call it](#call-it): pass the plan, the branch and the repo's absolute path, and a model only when the user names one.
 - [What the run does](#what-the-run-does): one review with one re-check, one cold read per PR, up to 2 CI fixes, and up to 2 rounds of answers to bot findings.
 - [Act on the result](#act-on-the-result): fix what is left in the same PR, and tell the user what the builder accepted.
 - [Gotchas](#gotchas): run an edited script by path, and make edits to `.github/workflows/*` yourself.
 
 ## References
 
-- [Args](./references/args.md): passing any arg other than `plan` and `branch`.
+- [Args](./references/args.md): passing any arg other than `plan`, `branch` and `repo`.
 - [Models](./references/models.md): choosing `builderModel` or `review`, or reading a failure of the `codex` CLI.
 - [Resume a run](./references/resume.md): a run that ended `blocked` or `failed`, or one you stopped.
 
@@ -34,7 +34,7 @@ Hand the user the PR link or the run's `status`, with what the Reply line lists.
 ## Call it
 
 ```ts
-Workflow({ name: 'build-feature', args: { plan, branch } })
+Workflow({ name: 'build-feature', args: { plan, branch, repo: '/home/sample/projects/kite' } })
 ```
 
 When the call returns an error that no workflow has that name, call `Workflow({ scriptPath: '~/.claude/workflows/build-feature.js', args })` with the path expanded. The call returns at once, and a notification arrives when the run ends.
@@ -43,6 +43,7 @@ When the call returns an error that no workflow has that name, call `Workflow({ 
 | --- | --- | --- | --- |
 | `plan` | string | required | The whole agreed plan, as markdown |
 | `branch` | string | required | The branch name, without a ticket ID |
+| `repo` | string | required | The absolute path of the repo's main checkout |
 | `base` | string | `main` | The branch to start from and open the PR against |
 | `issue` | number | none | A GitHub issue for `Closes #<number>` |
 | `prNumber` | number | none | An open PR to push to and mark ready |
