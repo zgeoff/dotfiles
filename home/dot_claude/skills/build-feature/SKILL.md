@@ -12,14 +12,14 @@ Hand the user the PR link or the run's `status`, with what the Reply line lists.
 ## Key rules
 
 - [Before you run it](#before-you-run-it): agree the plan, give it an "Accepted risks" section, check that git can sign, and run one PR at a time.
-- [Call it](#call-it): pass the plan and the branch, and a model only when the user names one.
+- [Call it](#call-it): pass the plan, the branch and the repo's absolute path, and a model only when the user names one.
 - [What the run does](#what-the-run-does): one review with one re-check, one cold read per PR, up to 2 CI fixes, and up to 2 rounds of answers to bot findings.
 - [Act on the result](#act-on-the-result): fix what is left in the same PR, and tell the user what the builder accepted.
 - [Gotchas](#gotchas): run an edited script by path, and make edits to `.github/workflows/*` yourself.
 
 ## References
 
-- [Args](./references/args.md): passing any arg other than `plan` and `branch`.
+- [Args](./references/args.md): what each arg in the table does, and when to pass it.
 - [Models](./references/models.md): choosing `builderModel` or `review`, or reading a failure of the `codex` CLI.
 - [Resume a run](./references/resume.md): a run that ended `blocked` or `failed`, or one you stopped.
 
@@ -29,12 +29,12 @@ Hand the user the PR link or the run's `status`, with what the Reply line lists.
 - Give the plan an "Accepted risks" section: each risk it accepts, the people it affects, and how they would notice. Write "none" only when it accepts none. The builder leaves an accepted risk alone.
 - Split a job into several runs when a later decision depends on what an earlier run builds, and talk to the user between them. Pass each later run the first PR as `prNumber`. Each gets its own cold read.
 - Run one PR at a time. Two large PRs built at once keep rebasing as `main` moves.
-- When `git config commit.gpgsign` prints `true`, run `echo test | gpg --clearsign > /dev/null`. The run's shells have no TTY, so without a cached passphrase every commit fails. When it fails, ask the user to run it in a real terminal.
+- When `git -C <repo> config commit.gpgsign` prints `true`, where `<repo>` is the path you pass as `repo`, run `echo test | gpg --clearsign > /dev/null`. The run's shells have no TTY, so without a cached passphrase every commit fails. When that command fails, ask the user to run it in a real terminal.
 
 ## Call it
 
 ```ts
-Workflow({ name: 'build-feature', args: { plan, branch } })
+Workflow({ name: 'build-feature', args: { plan, branch, repo: '/home/sample/projects/kite' } })
 ```
 
 When the call returns an error that no workflow has that name, call `Workflow({ scriptPath: '~/.claude/workflows/build-feature.js', args })` with the path expanded. The call returns at once, and a notification arrives when the run ends.
@@ -43,6 +43,7 @@ When the call returns an error that no workflow has that name, call `Workflow({ 
 | --- | --- | --- | --- |
 | `plan` | string | required | The whole agreed plan, as markdown |
 | `branch` | string | required | The branch name, without a ticket ID |
+| `repo` | string | required | The absolute path of the repo's main checkout |
 | `base` | string | `main` | The branch to start from and open the PR against |
 | `issue` | number | none | A GitHub issue for `Closes #<number>` |
 | `prNumber` | number | none | An open PR to push to and mark ready |
@@ -58,7 +59,7 @@ The builder runs on `builderModel` and the reviewer on `review`. The run has 6 s
 
 1. **Implement.** The builder builds and tests the plan in the worktree. When the repo has a verify skill, a `verify` folder under `.agents/skills/` or `.claude/skills/`, the builder verifies the change as that skill says.
 2. **Review.** The reviewer reviews the diff with the code-review template of the `second-opinion` skill, which the run fills with the repo's rules and the plan's accepted risks. The builder fixes each defect it reproduces, and answers a finding that asks for work the plan doesn't need. When the people a risk affects would notice it and could put it right, the builder accepts the risk, as the "Risks" section of `engineering-principles` says, and prevents every other risk. The reviewer re-checks the fixes once.
-3. **Doc check.** For each group of up to 20 changed docs, one fresh agent cold-reads them. Another writes the intended answers: what each doc should tell a reader, from the plan and the diff. A third compares the two, fixes and deslops the docs, and commits. That is the PR's one cold read.
+3. **Doc check.** For each group of up to 20 changed docs, one fresh agent cold-reads them. Another writes the intended answers: what each doc should tell a reader, from the plan and the diff. A third compares the two, fixes and deslops the docs, and commits. Each run does this once.
 4. **Open PR.** The run rebases, pushes and opens the PR. It ticks the PR template's Deslop and Cold read lines with the hashes of the commits that did them, and publishes the verify skill's report.
 5. **Watch CI.** The builder fixes red checks, at most twice a run.
 6. **Bot review.** Once CI is green, the run collects the open review threads that bots, such as a code review service, started on the PR. The builder fixes the valid findings and replies in each thread, starting with the reply word the bot accepts, such as `fixed` or `not-a-defect`, or else with `**Claude:**`. After each push, the run watches CI again, for at most 2 rounds. The run never asks a bot to review again.
