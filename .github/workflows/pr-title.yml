@@ -16,4 +16,4 @@ jobs:
   pr-title:
     permissions:
       contents: read
-    uses: zgeoff/tools/.github/workflows/pr-title-check.yml@4aadfaacf2e8f2b07fbf3799f18f6b3e220e5514 # main
+    uses: zgeoff/tools/.github/workflows/pr-title-check.yml@0738ee80c66c173c50395b1f885c557af6567078 # main
