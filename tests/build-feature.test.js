@@ -149,7 +149,7 @@ describe('build-feature args', () => {
     );
   });
 
-  test.each([undefined, '', 'nixie', '.', './nixie', 7])('repo %p stops the run at its argument check', async (repo) => {
+  test.each([undefined, '', 'nixie', '.', './nixie', 7, '/', '//', '/var/tmp/Work Projects/kite', '/srv/kite;rm'])('repo %p stops the run at its argument check', async (repo) => {
     await expect(dryRun({ args: { repo } })).rejects.toThrow("repo must be the absolute path of the repo's main checkout");
   });
 

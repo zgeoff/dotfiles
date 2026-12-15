@@ -29,7 +29,7 @@ Hand the user the PR link or the run's `status`, with what the Reply line lists.
 - Give the plan an "Accepted risks" section: each risk it accepts, the people it affects, and how they would notice. Write "none" only when it accepts none. The builder leaves an accepted risk alone.
 - Split a job into several runs when a later decision depends on what an earlier run builds, and talk to the user between them. Pass each later run the first PR as `prNumber`. Each gets its own cold read.
 - Run one PR at a time. Two large PRs built at once keep rebasing as `main` moves.
-- When `git config commit.gpgsign` prints `true`, run `echo test | gpg --clearsign > /dev/null`. The run's shells have no TTY, so without a cached passphrase every commit fails. When it fails, ask the user to run it in a real terminal.
+- When `git -C <repo> config commit.gpgsign` prints `true`, where `<repo>` is the path you pass as `repo`, run `echo test | gpg --clearsign > /dev/null`. The run's shells have no TTY, so without a cached passphrase every commit fails. When it fails, ask the user to run it in a real terminal.
 
 ## Call it
 

@@ -61,9 +61,11 @@ if (!parsedArgs || !parsedArgs.plan || !parsedArgs.branch) {
   throw new Error(`build-feature requires args: ${ARGS_USAGE}`);
 }
 // A workflow's agents start in the session's folder, which can be another repo,
-// so every path the prompts name is built from the repo's absolute path.
-if (typeof parsedArgs.repo !== 'string' || !parsedArgs.repo.startsWith('/')) {
-  throw new Error(`build-feature: repo must be the absolute path of the repo's main checkout, got ${JSON.stringify(parsedArgs.repo)}`);
+// so every path the prompts name is built from the repo's absolute path. The
+// prompts put it in shell commands unquoted, so it holds no space or shell character.
+const REPO_PATH = /^(\/[\w.@+-]+)+\/*$/;
+if (typeof parsedArgs.repo !== 'string' || !REPO_PATH.test(parsedArgs.repo)) {
+  throw new Error(`build-feature: repo must be the absolute path of the repo's main checkout, with no spaces or shell characters, got ${JSON.stringify(parsedArgs.repo)}`);
 }
 
 const { plan, branch, issue, prNumber, verifyCommands, resumeNotes, resumeFrom } = parsedArgs;
