@@ -2,7 +2,7 @@
 
 For each arg's type and default, see the table in [Call it](../SKILL.md#call-it).
 
-- **`repo`.** Pass the absolute path of the main checkout of the repo the run builds in, such as `/home/sample/projects/kite`. The run's agents start in your session's folder, which can be another repo, so the run puts `repo` at the start of every path. Without it, or with a relative path or one that holds a space or a shell character, the run stops at its argument check.
+- **`repo`.** Pass the absolute path of the main checkout of the repo the run builds in, such as `/home/sample/projects/kite`. The run's agents start in your session's folder, which can be another repo, so the run puts `repo` at the start of every path. The run stops at its argument check when `repo` is missing, relative, or holds a space or a shell character.
 - **`branch`.** The run makes the worktree at `<repo>/.worktrees/<branch>`, or reuses it. Keep the ticket ID out of the name: some trackers, such as Linear, close a ticket when a merged PR's branch carries its ID.
 - **`base`.** The run starts the branch from `base`, rebases onto it before each push, and opens the PR against it. Set it for a stacked PR.
 - **`issue`.** Pass a GitHub issue number, and the run starts the PR body with `Closes #<number>`. For a ticket in another tracker, leave `issue` out, write the closing line the tracker expects, such as `Fixes <ticket ID>`, into the plan, and check the PR body for it once the PR opens.
