@@ -19,7 +19,7 @@ Hand the user the PR link or the run's `status`, with what the Reply line lists.
 
 ## References
 
-- [Args](./references/args.md): passing any arg other than `plan`, `branch` and `repo`.
+- [Args](./references/args.md): what each arg in the table does, and when to pass it.
 - [Models](./references/models.md): choosing `builderModel` or `review`, or reading a failure of the `codex` CLI.
 - [Resume a run](./references/resume.md): a run that ended `blocked` or `failed`, or one you stopped.
 
