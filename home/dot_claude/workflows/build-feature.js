@@ -282,7 +282,7 @@ const DOC_FILE = {
 
 const SCAN_SCHEMA = {
   type: 'object',
-  required: ['worktreePath', 'docRule', 'docFiles', 'deletedDocFiles', 'deslopSkillDir', 'coldReadSkillDir', 'rulesFiles', 'checkLines', 'verifySkill', 'hasVision'],
+  required: ['worktreePath', 'docRule', 'docFiles', 'deletedDocFiles', 'deslopSkillDir', 'coldReadSkillDir', 'rulesFiles', 'checkLines', 'verifySkill', 'hasVision', 'hasChexPR'],
   properties: {
     worktreePath: { type: 'string', description: 'Absolute path of the worktree' },
     docRule: {
@@ -297,6 +297,7 @@ const SCAN_SCHEMA = {
     checkLines: { type: 'boolean', description: 'True when the PR template has the Deslop and Cold read lines' },
     verifySkill: { type: 'string', description: 'Absolute path of the repo verify SKILL.md; empty when the repo has no verify skill' },
     hasVision: { type: 'boolean', description: 'True when AGENTS.md on the base branch has a "## Vision" section' },
+    hasChexPR: { type: 'boolean', description: 'True when the chex installed in the worktree has the pr command' },
   },
 };
 
@@ -717,7 +718,13 @@ const scanPrompt = `Scout the feature branch in the worktree at ${worktree} for 
 4. Return checkLines=true when the repo's PR template (such as \`.github/PULL_REQUEST_TEMPLATE.md\`) holds the lines \`- [x] Deslop (<sha>)\` and \`- [x] Cold read (<sha>)\`, in its text or its comments.
 5. Find the repo's verify skill: ${HAS_VERIFY_SKILL}. Return the absolute path of its SKILL.md, or an empty string when the repo has none.
 6. Return hasVision=true when the repo has a vision, by this rule: ${VISION_SOURCE}.
-7. Return the absolute path of the worktree.`;
+7. Return hasChexPR=true when \`grep -qF '"./pr":' ${worktree}/node_modules/@zgeoff/chex/package.json\` exits 0. Return false when it exits with any other code, such as in a repo that doesn't use chex. Install nothing to find out.
+8. Return the absolute path of the worktree.`;
+
+/** The command that opens or edits a PR: chex checks the title and body first, in a repo whose chex can. */
+function prCommand(scan, verb) {
+  return `${scan.hasChexPR ? 'bun x @zgeoff/chex' : 'gh'} pr ${verb}`;
+}
 
 /** The cold-read skill's reader prompt, word for word, so the reader stays blind: no plan, no notes. */
 function coldReaderPrompt(scan, files) {
@@ -890,15 +897,17 @@ const visionSpec = scan.hasVision
   ? ''
   : `\n\nUnder Description, after the summary, add the line "No vision section: AGENTS.md on ${base} has none, so no stage checked the change against a vision."`;
 const pr = await agent(
-  `Publish the feature branch in the worktree at ${worktree} as a PR against ${base}. Run each \`gh\` command from inside the worktree (\`cd ${worktree} && gh ...\`), so gh resolves the worktree's repo and not the folder your shell starts in.
+  `Publish the feature branch in the worktree at ${worktree} as a PR against ${base}. Run each \`gh\` and \`bun x\` command from inside the worktree (\`cd ${worktree} && ...\`), so it resolves the worktree's repo and not the folder your shell starts in.
 
 1. Bring the branch up to date: \`git -C ${worktree} fetch origin\`, then \`git -C ${worktree} rebase origin/${base}\`. When the rebase hits conflicts, resolve them faithfully to both sides' intent, reinstall dependencies in the worktree when their manifests changed, and return resolvedConflicts=true. Otherwise return resolvedConflicts=false.
 2. Push with \`git -C ${worktree} push -u origin ${branch}\`, adding \`--force-with-lease\` only when the rebase rewrote commits that were already pushed.
 3. ${
     prNumber
-      ? `Update the existing PR #${prNumber}: refresh its body with \`gh pr edit ${prNumber}\` and mark it ready with \`gh pr ready ${prNumber}\`.`
-      : `Open the PR with \`gh pr create --base ${base} --head ${branch}\`.`
-  } Return its URL and number.
+      ? `Update the existing PR #${prNumber}: refresh its body with \`cd ${worktree} && ${prCommand(scan, 'edit')} ${prNumber}\` and mark it ready with \`gh pr ready ${prNumber}\`.`
+      : `Open the PR with \`cd ${worktree} && ${prCommand(scan, 'create')} --base ${base} --head ${branch}\`.`
+  } Return its URL and number.${
+    scan.hasChexPR ? ' When chex refuses the title or the body, it prints every error and changes nothing: fix each one, then run the command again.' : ''
+  }
 
 Write the PR body from the repo's PR template and the branch's final diff (\`git -C ${worktree} diff origin/${base}...HEAD\`)${issue ? `, starting with \`Closes #${issue}\`` : ''}. Hold the body in a file made with \`mktemp\`, and pass it with \`--body-file\`: another run can write a fixed path such as \`/tmp/body.md\` at the same time.
 
@@ -947,7 +956,7 @@ function recordPublish(published, who) {
 async function retick(label) {
   const ticked = await agent(
     `Update the Checks lines of PR #${pr.number} in ${prRepo}. Pass \`-R ${prRepo}\` to every \`gh\` command. Read the live body with \`gh pr view ${pr.number} -R ${prRepo} --json body -q .body\`, and change only its Checks section. ${tickRule(scan)}
-Replace the existing Deslop and Cold read lines in place, and add a line the rule gives that the body lacks. Leave every other line as it is, the published verify report included. Hold the body in a file made with \`mktemp\`, and write it with \`gh pr edit ${pr.number} -R ${prRepo} --body-file <file>\`.${notes()}`,
+Replace the existing Deslop and Cold read lines in place, and add a line the rule gives that the body lacks. Leave every other line as it is, the published verify report included. Hold the body in a file made with \`mktemp\`, and write it from inside the worktree, with \`cd ${worktree} && ${prCommand(scan, 'edit')} ${pr.number} -R ${prRepo} --body-file <file>\`.${notes()}`,
     { label, model: 'haiku', effort: 'low', schema: TICK_SCHEMA, phase: 'Watch CI' },
   );
   if (!ticked) return { stop: stop('failed', 'watch-ci', 'the retick agent died or was skipped', { pr: pr.url }) };

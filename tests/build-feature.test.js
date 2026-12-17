@@ -37,6 +37,7 @@ const plainScan = {
   checkLines: true,
   verifySkill: '',
   hasVision: true,
+  hasChexPR: false,
 };
 const docScan = { ...plainScan, docFiles: [quotaDoc] };
 const verifyScan = { ...plainScan, verifySkill: '/repo/.agents/skills/verify/SKILL.md' };
@@ -498,6 +499,25 @@ describe('build-feature PR', () => {
     expect(run.labels).toContain('ready-pr');
     expect(run.prompt('ready-pr')).toContain('gh pr ready 12');
     expect(run.prompt('ready-pr')).toContain('starting with `Closes #45`');
+  });
+
+  test('a repo with no chex pr command opens, readies and reticks its PR with plain gh', async () => {
+    const opened = await dryRun({ scan: docScan, ci: [red('docs'), green], stubs: { 'fix-ci': { status: 'done', summary: '', docsChanged: true, verifyPublish: { ok: true } } } });
+    const readied = await dryRun({ args: { prNumber: 7 } });
+
+    expect(opened.prompt('open-pr')).toContain('Open the PR with `cd /repo/.worktrees/quota-check && gh pr create --base main --head quota-check`.');
+    expect(opened.prompt('retick-1')).toContain('&& gh pr edit 7 -R example/shop --body-file <file>`');
+    expect(readied.prompt('ready-pr')).toContain('refresh its body with `cd /repo/.worktrees/quota-check && gh pr edit 7`');
+    expect([opened.prompt('open-pr'), readied.prompt('ready-pr')].join()).not.toContain('chex pr ');
+  });
+
+  test('a repo whose chex has the pr command opens, readies and reticks its PR through chex', async () => {
+    const opened = await dryRun({ scan: { ...docScan, hasChexPR: true }, ci: [red('docs'), green], stubs: { 'fix-ci': { status: 'done', summary: '', docsChanged: true, verifyPublish: { ok: true } } } });
+    const readied = await dryRun({ args: { prNumber: 7 }, scan: { ...plainScan, hasChexPR: true } });
+
+    expect(opened.prompt('open-pr')).toContain('Open the PR with `cd /repo/.worktrees/quota-check && bun x @zgeoff/chex pr create --base main --head quota-check`.');
+    expect(opened.prompt('retick-1')).toContain('&& bun x @zgeoff/chex pr edit 7 -R example/shop --body-file <file>`');
+    expect(readied.prompt('ready-pr')).toContain('refresh its body with `cd /repo/.worktrees/quota-check && bun x @zgeoff/chex pr edit 7`');
   });
 
   test('a PR URL with no GitHub repo ends blocked before CI', async () => {
