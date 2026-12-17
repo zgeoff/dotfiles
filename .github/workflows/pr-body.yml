@@ -25,4 +25,4 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: zgeoff/tools/.github/workflows/pr-body-check.yml@60a09dfb3756ef50b743af17604911bb165e1d2c # main
+    uses: zgeoff/tools/.github/workflows/pr-body-check.yml@311fef2411bdfb733c32ed80f163aad4c768f3b2 # main
