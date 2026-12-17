@@ -718,7 +718,7 @@ const scanPrompt = `Scout the feature branch in the worktree at ${worktree} for 
 4. Return checkLines=true when the repo's PR template (such as \`.github/PULL_REQUEST_TEMPLATE.md\`) holds the lines \`- [x] Deslop (<sha>)\` and \`- [x] Cold read (<sha>)\`, in its text or its comments.
 5. Find the repo's verify skill: ${HAS_VERIFY_SKILL}. Return the absolute path of its SKILL.md, or an empty string when the repo has none.
 6. Return hasVision=true when the repo has a vision, by this rule: ${VISION_SOURCE}.
-7. Return hasChexPR=true when \`jq -e '.exports["./pr"]' ${worktree}/node_modules/@zgeoff/chex/package.json\` exits 0. Return false when it exits with any other code, such as in a repo that doesn't use chex. Install nothing to find out.
+7. Return hasChexPR=true when \`grep -q '"./pr":' ${worktree}/node_modules/@zgeoff/chex/package.json\` exits 0. Return false when it exits with any other code, such as in a repo that doesn't use chex. Install nothing to find out.
 8. Return the absolute path of the worktree.`;
 
 /** The command that opens or edits a PR: chex checks the title and body first, in a repo whose chex can. */
@@ -897,7 +897,7 @@ const visionSpec = scan.hasVision
   ? ''
   : `\n\nUnder Description, after the summary, add the line "No vision section: AGENTS.md on ${base} has none, so no stage checked the change against a vision."`;
 const pr = await agent(
-  `Publish the feature branch in the worktree at ${worktree} as a PR against ${base}. Run each \`gh\` command from inside the worktree (\`cd ${worktree} && gh ...\`), so gh resolves the worktree's repo and not the folder your shell starts in.
+  `Publish the feature branch in the worktree at ${worktree} as a PR against ${base}. Run each \`gh\` and \`bun x\` command from inside the worktree (\`cd ${worktree} && ...\`), so it resolves the worktree's repo and not the folder your shell starts in.
 
 1. Bring the branch up to date: \`git -C ${worktree} fetch origin\`, then \`git -C ${worktree} rebase origin/${base}\`. When the rebase hits conflicts, resolve them faithfully to both sides' intent, reinstall dependencies in the worktree when their manifests changed, and return resolvedConflicts=true. Otherwise return resolvedConflicts=false.
 2. Push with \`git -C ${worktree} push -u origin ${branch}\`, adding \`--force-with-lease\` only when the rebase rewrote commits that were already pushed.
