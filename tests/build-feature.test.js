@@ -505,9 +505,9 @@ describe('build-feature PR', () => {
     const opened = await dryRun({ scan: docScan, ci: [red('docs'), green], stubs: { 'fix-ci': { status: 'done', summary: '', docsChanged: true, verifyPublish: { ok: true } } } });
     const readied = await dryRun({ args: { prNumber: 7 } });
 
-    expect(opened.prompt('open-pr')).toContain('Open the PR with `gh pr create --base main --head quota-check`.');
+    expect(opened.prompt('open-pr')).toContain('Open the PR with `cd /repo/.worktrees/quota-check && gh pr create --base main --head quota-check`.');
     expect(opened.prompt('retick-1')).toContain('&& gh pr edit 7 -R example/shop --body-file <file>`');
-    expect(readied.prompt('ready-pr')).toContain('refresh its body with `gh pr edit 7`');
+    expect(readied.prompt('ready-pr')).toContain('refresh its body with `cd /repo/.worktrees/quota-check && gh pr edit 7`');
     expect([opened.prompt('open-pr'), readied.prompt('ready-pr')].join()).not.toContain('chex pr ');
   });
 
@@ -515,9 +515,9 @@ describe('build-feature PR', () => {
     const opened = await dryRun({ scan: { ...docScan, hasChexPR: true }, ci: [red('docs'), green], stubs: { 'fix-ci': { status: 'done', summary: '', docsChanged: true, verifyPublish: { ok: true } } } });
     const readied = await dryRun({ args: { prNumber: 7 }, scan: { ...plainScan, hasChexPR: true } });
 
-    expect(opened.prompt('open-pr')).toContain('Open the PR with `bun x @zgeoff/chex pr create --base main --head quota-check`.');
+    expect(opened.prompt('open-pr')).toContain('Open the PR with `cd /repo/.worktrees/quota-check && bun x @zgeoff/chex pr create --base main --head quota-check`.');
     expect(opened.prompt('retick-1')).toContain('&& bun x @zgeoff/chex pr edit 7 -R example/shop --body-file <file>`');
-    expect(readied.prompt('ready-pr')).toContain('refresh its body with `bun x @zgeoff/chex pr edit 7`');
+    expect(readied.prompt('ready-pr')).toContain('refresh its body with `cd /repo/.worktrees/quota-check && bun x @zgeoff/chex pr edit 7`');
   });
 
   test('a PR URL with no GitHub repo ends blocked before CI', async () => {

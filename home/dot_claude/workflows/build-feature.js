@@ -903,8 +903,8 @@ const pr = await agent(
 2. Push with \`git -C ${worktree} push -u origin ${branch}\`, adding \`--force-with-lease\` only when the rebase rewrote commits that were already pushed.
 3. ${
     prNumber
-      ? `Update the existing PR #${prNumber}: refresh its body with \`${prCommand(scan, 'edit')} ${prNumber}\` and mark it ready with \`gh pr ready ${prNumber}\`.`
-      : `Open the PR with \`${prCommand(scan, 'create')} --base ${base} --head ${branch}\`.`
+      ? `Update the existing PR #${prNumber}: refresh its body with \`cd ${worktree} && ${prCommand(scan, 'edit')} ${prNumber}\` and mark it ready with \`gh pr ready ${prNumber}\`.`
+      : `Open the PR with \`cd ${worktree} && ${prCommand(scan, 'create')} --base ${base} --head ${branch}\`.`
   } Return its URL and number.${
     scan.hasChexPR ? ' When chex refuses the title or the body, it prints every error and changes nothing: fix each one, then run the command again.' : ''
   }
