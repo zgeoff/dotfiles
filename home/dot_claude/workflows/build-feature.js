@@ -718,7 +718,7 @@ const scanPrompt = `Scout the feature branch in the worktree at ${worktree} for 
 4. Return checkLines=true when the repo's PR template (such as \`.github/PULL_REQUEST_TEMPLATE.md\`) holds the lines \`- [x] Deslop (<sha>)\` and \`- [x] Cold read (<sha>)\`, in its text or its comments.
 5. Find the repo's verify skill: ${HAS_VERIFY_SKILL}. Return the absolute path of its SKILL.md, or an empty string when the repo has none.
 6. Return hasVision=true when the repo has a vision, by this rule: ${VISION_SOURCE}.
-7. Return hasChexPR=true when \`grep -q '"./pr":' ${worktree}/node_modules/@zgeoff/chex/package.json\` exits 0. Return false when it exits with any other code, such as in a repo that doesn't use chex. Install nothing to find out.
+7. Return hasChexPR=true when \`grep -qF '"./pr":' ${worktree}/node_modules/@zgeoff/chex/package.json\` exits 0. Return false when it exits with any other code, such as in a repo that doesn't use chex. Install nothing to find out.
 8. Return the absolute path of the worktree.`;
 
 /** The command that opens or edits a PR: chex checks the title and body first, in a repo whose chex can. */
