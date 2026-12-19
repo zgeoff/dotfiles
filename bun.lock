@@ -6,7 +6,7 @@
       "name": "dotfiles",
       "devDependencies": {
         "@types/bun": "1.4.5",
-        "@zgeoff/chex": "0.10.8",
+        "@zgeoff/chex": "0.10.10",
         "@zgeoff/diet": "0.3.13",
         "lefthook": "2.3.1",
       },
@@ -103,7 +103,7 @@
 
     "@types/node": ["@types/node@26.6.12", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg=="],
 
-    "@zgeoff/chex": ["@zgeoff/chex@0.10.8", "", { "dependencies": { "@zgeoff/commitlint-config": "0.1.2", "@zgeoff/std": "0.8.2", "oxc-parser": "0.162.0", "ts-pattern": "5.9.2", "yaml": "2.9.1" }, "bin": { "chex": "src/cli.ts" } }, "sha512-j+WS8e9CjQrku9GBB+XdG4rf5ZHOzVNZMDaWszGsnKPYAAKN0bJy68OyI8zmzjt2A6n5UCy41h8RV/YMitpAfg=="],
+    "@zgeoff/chex": ["@zgeoff/chex@0.10.10", "", { "dependencies": { "@zgeoff/commitlint-config": "0.1.2", "@zgeoff/std": "0.8.2", "oxc-parser": "0.162.0", "ts-pattern": "5.9.2", "yaml": "2.9.1" }, "bin": { "chex": "src/cli.ts" } }, "sha512-J9ZmKtPq4vh7coud/dwVEi8g25hv9nPVBjYHWtv9c0Yu4LttCyInuDYK1uNxwTWu0ElzMCb4RB8tFfdBnmFjQQ=="],
 
     "@zgeoff/commitlint-config": ["@zgeoff/commitlint-config@0.1.2", "", { "peerDependencies": { "@commitlint/cli": ">=21.0.0" } }, "sha512-D5OJIMD4wBDJ4ad1z8LubHoRQNYDRtwu3LCGZj9m2TLmnpLuuN82/myTx6U7pBSteUGpqH19EJhTIthLCi1Vvg=="],
 
