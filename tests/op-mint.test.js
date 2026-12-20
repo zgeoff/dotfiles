@@ -50,7 +50,7 @@ test('it mints the boxxy profile with write access to the boxxy vault, into the 
   const result = ctx.mint('boxxy');
 
   expect(result.code).toBe(0);
-  expect(ctx.readCalls()).toMatch(/^service-account create claude-boxxy-\d{8} --expires-in=7d --vault boxxy:read_items,write_items --format=json\n$/u);
+  expect(ctx.readCalls()).toMatch(/^service-account create claude-boxxy-\d{8} --expires-in=30d --vault boxxy:read_items,write_items --format=json\n$/u);
   expect(JSON.parse(readFileSync(join(repo, '.claude/settings.local.json'), 'utf8'))).toStrictEqual({
     env: {
       OP_SERVICE_ACCOUNT_TOKEN: 'kettle',
@@ -91,7 +91,7 @@ test('it mints the atc profile with write access to the atc vault, into the repo
   const result = ctx.mint('atc');
 
   expect(result.code).toBe(0);
-  expect(ctx.readCalls()).toMatch(/^service-account create claude-atc-\d{8} --expires-in=7d --vault atc:read_items,write_items --format=json\n$/u);
+  expect(ctx.readCalls()).toMatch(/^service-account create claude-atc-\d{8} --expires-in=30d --vault atc:read_items,write_items --format=json\n$/u);
   expect(JSON.parse(readFileSync(join(repo, '.claude/settings.local.json'), 'utf8'))).toStrictEqual({
     env: {
       OP_SERVICE_ACCOUNT_TOKEN: 'kettle',

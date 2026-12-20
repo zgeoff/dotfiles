@@ -25,10 +25,10 @@ echo a token or a secret value.
 - Claude Code loads the token from `env.OP_SERVICE_ACCOUNT_TOKEN`, so plain `op item get …` works
   there. In any other agent, or in a Claude session started before a re-mint, read it inline:
   `OP_SERVICE_ACCOUNT_TOKEN=$(jq -r .env.OP_SERVICE_ACCOUNT_TOKEN <settings file>) op …`.
-- Tokens expire ~7d. When an `op` call fails auth, re-mint with `op-mint <profile>` (dotfiles
-  `~/.local/bin/op-mint`; `op-mint --list` shows the profiles). Don't ask me to sign in the Linux CLI;
-  `op-mint` mints through `op-win`, which reaches my Windows 1Password app; approving may need a tap.
-  A new profile or vault means editing `op-mint`, not minting by hand.
+- Tokens expire after 30 days. When an `op` call fails auth, re-mint with `op-mint <profile>`
+  (dotfiles `~/.local/bin/op-mint`; `op-mint --list` shows the profiles). Don't ask me to sign in the
+  Linux CLI; `op-mint` mints through `op-win`, which reaches my Windows 1Password app; approving may
+  need a tap. A new profile or vault means editing `op-mint`, not minting by hand.
 - Each mint makes a new `claude-<profile>-<date>` service account — prune stale ones in the
   1Password web UI occasionally.
 

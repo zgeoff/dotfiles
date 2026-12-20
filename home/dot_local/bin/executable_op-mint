@@ -79,7 +79,7 @@ op_mint() {
   name="claude-$profile-$(date +%Y%m%d)"
   # shellcheck disable=SC2086 # $vaults is a list of flags
   token="$(env -u OP_SERVICE_ACCOUNT_TOKEN "$op_bin" service-account create "$name" \
-    --expires-in=7d $vaults --format=json | tr -d '\r' | jq -r .token)"
+    --expires-in=30d $vaults --format=json | tr -d '\r' | jq -r .token)"
   [ -n "$token" ] && [ "$token" != null ] || { echo "op-mint: mint failed" >&2; exit 1; }
 
   [ -f "$settings" ] || echo '{}' > "$settings"
