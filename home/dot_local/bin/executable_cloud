@@ -15,7 +15,7 @@ import { basename, join } from 'node:path';
 const home = homedir();
 const defaultConfigPath = join(home, '.config/cloud/cli.toml');
 const defaultURL = 'https://files.geoff.cloud';
-const defaultTokenRef = 'op://cloud/files-owner-token/credential';
+const defaultTokenRef = 'op://cloud-deploy/files-owner-token/credential';
 
 const useColour = process.stdout.isTTY && !process.env.NO_COLOR;
 const paint = (code) => (text) => (useColour ? `\x1b[${code}m${text}\x1b[0m` : text);
