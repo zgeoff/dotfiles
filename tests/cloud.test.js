@@ -457,7 +457,7 @@ describe('cloud token from the shell, with stand-in op and op-win', () => {
 
     expect(err).toBe('');
     expect(code).toBe(0);
-    expect(calls).toEqual(['op-win read op://cloud/files-owner-token/credential']);
+    expect(calls).toEqual(['op-win read op://cloud-deploy/files-owner-token/credential']);
     expect(requests.map((request) => request.authorization)).toEqual([`Bearer ${token}`]);
   });
 
@@ -470,14 +470,14 @@ describe('cloud token from the shell, with stand-in op and op-win', () => {
 
     expect(err).toBe('');
     expect(code).toBe(0);
-    expect(calls).toEqual(['op read op://cloud/files-owner-token/credential']);
+    expect(calls).toEqual(['op read op://cloud-deploy/files-owner-token/credential']);
     expect(requests.map((request) => request.authorization)).toEqual([`Bearer ${token}`]);
   });
 
   test('no token reaches the disk: the shipped config holds only a reference, and the CLI writes no file', async () => {
     const shipped = Bun.TOML.parse(readFileSync(shippedConfigPath, 'utf8'));
     expect(Object.keys(shipped)).toEqual(['token_ref']);
-    expect(shipped.token_ref).toBe('op://cloud/files-owner-token/credential');
+    expect(shipped.token_ref).toBe('op://cloud-deploy/files-owner-token/credential');
 
     const before = readdirSync(home, { recursive: true }).sort();
     await shell({ OP_WIN_STAND_IN_TOKEN: token });
@@ -509,7 +509,7 @@ describe('cloud help', () => {
     expect(text).toContain('CLOUD_FILES_TOKEN');
     expect(text).toContain('(missing)');
     expect(text).toContain('chezmoi apply');
-    expect(text).toContain('token_ref = "op://cloud/files-owner-token/credential"');
+    expect(text).toContain('token_ref = "op://cloud-deploy/files-owner-token/credential"');
     expect(text).toContain('op-win');
   });
 
