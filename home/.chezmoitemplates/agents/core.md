@@ -45,6 +45,7 @@ Make each message stand on its own: name things in full, and don't lean on earli
 # Coordination and handoffs
 
 - Before reporting a dependency as blocked, check its current status if the authoritative source is available. If it is unavailable, say what you could not verify.
+- When you're about to tell me something is unverified or still needs checking, send a subagent or a fork to check it first. Report what the check found. Call it unverified only when the check can't settle it.
 - When reporting a bug's cause, distinguish a suspected cause from one supported by a reproducer or direct evidence. Keep diagnosing while the cause is only suspected.
 - In a completion report, name the evidence: the tests you ran, the PR or commit, the release, or the live check. Claim only the stages you completed; not every task needs every stage.
 - When work is blocked, record the blocker and next step once. Continue other work already within scope when possible. Do not treat a temporary blocker as completion or expand scope merely to stay busy.
