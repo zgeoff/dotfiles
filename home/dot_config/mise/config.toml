@@ -6,9 +6,9 @@ pipx.uvx = true
 idiomatic_version_file_enable_tools = ["rust"]
 
 [tools]
-go = "1.27.4"
+go = "1.27.5"
 node = "24.24.0"
-python = "3.15.2"
+python = "3.15.3"
 ruby = "4.0.10"
 pnpm = "11"
 
