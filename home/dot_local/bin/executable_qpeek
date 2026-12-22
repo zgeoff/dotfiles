@@ -69,9 +69,10 @@ aws sqs receive-message \
   --wait-time-seconds 0 \
   --attribute-names All \
   --message-attribute-names All \
-  --output json >"$TMP_JSON" 2>/dev/null || true
+  --output json >"$TMP_JSON"
 
-COUNT="$(jq '(.Messages // []) | length' "$TMP_JSON" 2>/dev/null || echo 0)"
+# -s reads an empty response, which the CLI prints when no message is waiting, as [].
+COUNT="$(jq -s '(.[0].Messages // []) | length' "$TMP_JSON")"
 [ "$COUNT" -eq 0 ] && { printf '%s\n' "No messages returned."; exit 0; }
 
 # TSV: MessageId \t short-body
