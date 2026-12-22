@@ -9,7 +9,7 @@
 # did not start has both. It removes every `env` key of an earlier upload setting name, so an
 # existing file migrates.
 #
-#   op-mint <profile>     # global | vers | cloud | boxxy | nixie | noslop | osrs | pepys | wow-forever | imp | atc
+#   op-mint <profile>     # global | vers | cloud | boxxy | nixie | noslop | osrs | pepys | wow-forever | imp | atc | mindbutter
 #   op-mint --list
 
 set -eu
@@ -29,6 +29,7 @@ profile_vaults() {
     # imp's e2e tailnet credential only; vault imp is the imps' Connect vault
     imp) echo "--vault imp-e2e:read_items,write_items" ;;
     atc) echo "--vault atc:read_items,write_items" ;;
+    mindbutter) echo "--vault mindbutter:read_items,write_items" ;;
     *) return 1 ;;
   esac
 }
@@ -53,7 +54,7 @@ profile_settings() {
 
 op_mint() {
   if [ "${1:-}" = "--list" ]; then
-    for p in global vers cloud boxxy nixie noslop osrs pepys wow-forever imp atc; do
+    for p in global vers cloud boxxy nixie noslop osrs pepys wow-forever imp atc mindbutter; do
       printf '%-12s %s\n             -> %s\n' "$p" "$(profile_vaults "$p")" "$(profile_settings "$p")"
     done
     return
