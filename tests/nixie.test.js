@@ -268,7 +268,7 @@ describe('nixie memory reject', () => {
   test('an option after --reason is a missing reason, and nothing is sent', async () => {
     const pending = [proposal(1, 'Prefers tabs.')];
 
-    expect(answer('reject', pending, [pending[0].proposalID, '--reason', '--yes'])).rejects.toThrow(
+    await expect(answer('reject', pending, [pending[0].proposalID, '--reason', '--yes'])).rejects.toThrow(
       '--reason takes the reason',
     );
   });
@@ -282,10 +282,10 @@ describe('nixie memory reject', () => {
   test('a blank reason, or a reason on an approval, is refused and sends nothing', async () => {
     const pending = [proposal(1, 'Prefers tabs.')];
 
-    expect(answer('reject', pending, [pending[0].proposalID, '--reason', '  ', '--yes'])).rejects.toThrow(
+    await expect(answer('reject', pending, [pending[0].proposalID, '--reason', '  ', '--yes'])).rejects.toThrow(
       '--reason takes the reason',
     );
-    expect(answer('approve', pending, [pending[0].proposalID, '--reason', 'looks right', '--yes'])).rejects.toThrow(
+    await expect(answer('approve', pending, [pending[0].proposalID, '--reason', 'looks right', '--yes'])).rejects.toThrow(
       'usage: nixie memory approve',
     );
   });
