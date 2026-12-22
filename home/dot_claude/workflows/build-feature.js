@@ -531,7 +531,7 @@ function runBuilder(prompt, opts) {
  * jq counts its findings, so a finding the haiku agent drops can't pass for a
  * clean review. The user's config and the reviewed repo's `.codex` folder can
  * both loosen the read-only sandbox. The command skips the user's config, which
- * also holds the user's trust in the repo, and every command rule. It turns
+ * also holds the user's trust in the repo, and the command rules of both. It turns
  * connected apps off and sets `approval_policy=never` itself, because the
  * config it skips no longer does.
  */
