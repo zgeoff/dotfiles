@@ -65,7 +65,13 @@ async function dryRun({ args = {}, scan = plainScan, findings = [], recheck, ci 
   const defaults = {
     implement: { status: 'done', summary: 'Adds a quota check.', tests: 'bun test: 12 pass, 0 fail' },
     'review-prompt': reviewPrep,
-    review: (label, prompt, opts) => ({ ran: true, model: opts.model === 'haiku' ? 'gpt-6.2-sol' : undefined, findings, wouldMerge: 'yes' }),
+    review: (label, prompt, opts) => ({
+      ran: true,
+      model: opts.model === 'haiku' ? 'gpt-6.2-sol' : undefined,
+      findingCount: findings.length,
+      findings,
+      wouldMerge: 'yes',
+    }),
     'fix-review': () => ({
       status: 'done',
       summary: 'Fixed.',
@@ -75,6 +81,7 @@ async function dryRun({ args = {}, scan = plainScan, findings = [], recheck, ci 
     recheck: (label, prompt, opts) => ({
       ran: true,
       model: opts.model === 'haiku' ? 'gpt-6.2-sol' : undefined,
+      findingCount: (recheck || findings).length,
       findings: recheck || findings.map((_, i) => ({ number: i + 1, state: 'closed' })),
     }),
     'scan-repo': scan,
@@ -274,14 +281,74 @@ describe('build-feature review', () => {
     expect(run.models.review).toBe('opus');
   });
 
-  test('a Codex reviewer runs the second-opinion Codex command read-only, with a timeout', async () => {
+  test('a Codex reviewer runs read-only with a timeout, reads the prompt from stdin and replies in the schema', async () => {
     const run = await dryRun();
     const prompt = run.prompt('review');
-    expect(prompt).toContain('/skills/second-opinion/references/commands.md');
-    expect(prompt).toContain('timeout -k 60 900');
+    const replyFile = reviewPrep.promptFile.replace('.md', '-sol-reply.json');
+    expect(prompt).toContain('timeout -k 60 900 codex exec -s read-only -c model=<model> -c model_reasoning_effort=medium');
+    expect(prompt).toContain(`--output-schema ${replyFile}.schema -o ${replyFile} - < ${reviewPrep.promptFile}`);
     expect(prompt).toContain('while kill -0');
-    expect(prompt).toContain(`rm -f ${reviewPrep.promptFile.replace('.md', '-sol-reply.md')}`);
-    expect(prompt).toContain(reviewPrep.promptFile);
+    expect(prompt).toContain(`rm -f ${replyFile}`);
+    const schema = JSON.parse(/\nSCHEMA\n(.+)\nSCHEMA$/s.exec(prompt)[1]);
+    expect(schema.required).toEqual(['findings', 'wouldMerge']);
+    expect(schema.properties.findings.items.additionalProperties).toBe(false);
+  });
+
+  test.each([
+    ['two findings', JSON.stringify({ findings: [refundRisk, labelDefect], wouldMerge: 'no' }), 0, '2'],
+    ['a clean review', JSON.stringify({ findings: [], wouldMerge: 'yes' }), 0, '0'],
+    ['prose', 'Two findings. The quota counts a refund twice.', 5, ''],
+    ['JSON with no findings list', JSON.stringify({ wouldMerge: 'yes' }), 4, ''],
+    ['findings that are no list', JSON.stringify({ findings: 'none', wouldMerge: 'yes' }), 4, ''],
+    ['a reply that leaves out a required field', JSON.stringify({ findings: [] }), 4, ''],
+    ['an empty reply', '', 4, ''],
+  ])('the count command reads %s', async (_, reply, status, stdout) => {
+    const run = await dryRun();
+    const dir = mkdtempSync(join(tmpdir(), 'codex-reply-'));
+    try {
+      const file = join(dir, 'reply.json');
+      writeFileSync(file, reply);
+      const [, filter] = /`jq -e '([^']+)' \S+`/.exec(run.prompt('review'));
+      const out = spawnSync('jq', ['-e', filter, file], { encoding: 'utf8' });
+      expect({ status: out.status, stdout: out.stdout.trim() }).toEqual({ status, stdout });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ['none of 2 findings', { findingCount: 2, findings: [] }],
+    ['1 of 2 findings', { findingCount: 2, findings: [labelDefect] }],
+    ['no count', { findings: [] }],
+  ])('a Codex review that arrives with %s falls back to opus', async (_, reply) => {
+    const run = await dryRun({
+      stubs: {
+        review: (label, prompt, opts) => (opts.model === 'haiku' ? { ran: true, model: 'gpt-6.2-sol', wouldMerge: 'no', ...reply } : { findings: [], wouldMerge: 'yes' }),
+      },
+    });
+    expect(run.models['review-fallback']).toBe('opus');
+    expect(run.result).toMatchObject({ status: 'ready', reviewedBy: ['opus'] });
+  });
+
+  test('a Codex review that loses its findings ends blocked when the fallback fails too', async () => {
+    const run = await dryRun({
+      stubs: { review: (label, prompt, opts) => (opts.model === 'haiku' ? { ran: true, findingCount: 2, findings: [], wouldMerge: 'no' } : null) },
+    });
+    expect(run.labels).not.toContain('open-pr');
+    expect(run.result).toMatchObject({ status: 'blocked', stage: 'review' });
+    expect(run.result.reason).toContain('2 in its reply, 0 returned');
+  });
+
+  test('a Codex re-check that loses a finding falls back to opus', async () => {
+    const run = await dryRun({
+      findings: [labelDefect],
+      stubs: {
+        recheck: (label, prompt, opts) =>
+          opts.model === 'haiku' ? { ran: true, findingCount: 1, findings: [] } : { findings: [{ number: 1, state: 'closed' }] },
+      },
+    });
+    expect(run.models['recheck-fallback']).toBe('opus');
+    expect(run.result).toMatchObject({ status: 'ready', reviewedBy: ['gpt-6.2-sol', 'opus'] });
   });
 
   test('with no findings, the run sends no fixer and no re-check', async () => {
@@ -340,7 +407,7 @@ describe('build-feature review', () => {
     expect(codexDown.models['review-fallback']).toBe('opus');
     expect(codexDown.result).toMatchObject({ status: 'ready', reviewedBy: ['opus'] });
 
-    const opusDown = await dryRun({ args: { review: 'opus' }, stubs: { review: (label, prompt, opts) => (opts.model === 'opus' ? null : { ran: true, model: 'gpt-6.2-sol', findings: [], wouldMerge: 'yes' }) } });
+    const opusDown = await dryRun({ args: { review: 'opus' }, stubs: { review: (label, prompt, opts) => (opts.model === 'opus' ? null : { ran: true, model: 'gpt-6.2-sol', findingCount: 0, findings: [], wouldMerge: 'yes' }) } });
     expect(opusDown.models['review-fallback']).toBe('haiku');
     expect(opusDown.prompt('review-fallback')).toContain('models_cache.json');
     expect(opusDown.result).toMatchObject({ status: 'ready', reviewedBy: ['gpt-6.2-sol'] });

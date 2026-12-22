@@ -12,7 +12,7 @@ When the user asks for Codex and names no model, pass `'sol'`.
 
 ## A reviewer through the codex CLI
 
-The run calls `codex exec` read-only, with the command in the commands reference of the `second-opinion` skill and a 15-minute timeout. When it fails or times out, opus reviews in its place. When a Claude reviewer fails, sol reviews in its place. The re-check runs on the model that reviewed. `reviewedBy` lists each model that reviewed.
+The run calls `codex exec` read-only, with a 15-minute timeout, and Codex replies in a JSON schema. A haiku agent passes the reply to the run, with the number of findings that `jq` counted in it, so the run can tell when a finding got lost on the way. Opus reviews in Codex's place when the run gets more or fewer findings than `jq` counted, and when Codex fails, times out or replies in any other form. When a Claude reviewer fails, sol reviews in its place. The re-check runs on the model that reviewed. `reviewedBy` lists each model that reviewed.
 
 ## A builder through the codex CLI
 
