@@ -285,7 +285,7 @@ describe('build-feature review', () => {
     const run = await dryRun();
     const prompt = run.prompt('review');
     const replyFile = reviewPrep.promptFile.replace('.md', '-sol-reply.json');
-    expect(prompt).toContain('timeout -k 60 900 codex exec -s read-only -c approval_policy=never -c model=<model> -c model_reasoning_effort=medium');
+    expect(prompt).toContain('timeout -k 60 900 codex exec -s read-only --ignore-user-config --ignore-rules --disable apps -c approval_policy=never -c model=<model> -c model_reasoning_effort=medium');
     expect(prompt).toContain(`--output-schema ${replyFile}.schema -o ${replyFile} - < ${reviewPrep.promptFile}`);
     expect(prompt).toContain('while kill -0');
     expect(prompt).toContain(`rm -f ${replyFile}`);
