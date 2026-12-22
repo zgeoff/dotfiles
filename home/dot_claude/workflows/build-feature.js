@@ -231,9 +231,10 @@ const RECHECK_SCHEMA = {
 function codexRunSchema(schema) {
   return {
     type: 'object',
-    required: ['ran', ...schema.required],
+    required: ['ran', 'findingCount', ...schema.required],
     properties: {
-      ran: { type: 'boolean', description: 'False when codex is missing, exits non-zero, times out, or writes no reply' },
+      ran: { type: 'boolean', description: 'False when codex is missing, exits non-zero, times out, or writes no reply in the schema' },
+      findingCount: { type: 'integer', description: "The number the count command prints from Codex's reply file, or 0 when ran=false. Never count the findings yourself" },
       failureReason: { type: 'string', description: 'Only when ran=false' },
       model: { type: 'string', description: 'The Codex model ID the command ran' },
       ...schema.properties,
@@ -526,10 +527,13 @@ function runBuilder(prompt, opts) {
  * Runs one reviewer on a prompt file the run wrote from a second-opinion
  * template, and returns `{ ran, model, reply, reason }`. A Claude reviewer
  * reads the file as an agent of its model; a Codex reviewer runs through a
- * haiku agent that calls Codex read-only, as second-opinion's commands say.
+ * haiku agent that calls Codex read-only. Codex fills in the schema itself, and
+ * jq counts its findings, so a finding the haiku agent drops can't pass for a
+ * clean review.
  */
-async function runReviewer(model, promptFile, soDir, schema, label) {
-  const replyFile = promptFile.replace(/\.md$/, `-${model}-reply.md`);
+async function runReviewer(model, promptFile, schema, label) {
+  const replyFile = promptFile.replace(/\.md$/, `-${model}-reply.json`);
+  const schemaFile = `${replyFile}.schema`;
   if (familyOf(model) === 'claude') {
     const reply = await agent(
       `Read ${promptFile} and do what it asks: it is your whole task. Run each command from the worktree at ${worktree}. Read only, and change no file. Return what it asks you to report, in the fields of your result.${notes()}`,
@@ -538,34 +542,43 @@ async function runReviewer(model, promptFile, soDir, schema, label) {
     return reply ? { ran: true, model, reply } : { ran: false, model, reason: 'the reviewer agent died or was skipped' };
   }
   const run = await agent(
-    `Get a Codex reply to the prompt in ${promptFile}, and return it. Do not review the code yourself, and change no file.
+    `Get a Codex reply to the prompt in ${promptFile}, and return it. Do not review the code yourself, and change no file but the ones named here.
 
 1. ${codexModelLine(model)} When it is empty, return ran=false with failureReason "no Codex model in the ${model} family".
-2. From the worktree root, ${worktree}, take the Codex command in ${soDir}/references/commands.md as written, with that model in \`-c model=\`, the prompt file ${promptFile} and the reply file ${replyFile}. Start it detached with this command, in the foreground. It returns at once and prints Codex's process ID:
+2. Write the schema, the JSON between the SCHEMA markers below, to ${schemaFile}, byte for byte.
+3. From the worktree root, ${worktree}, start Codex detached with this command, in the foreground. Put in the model. It returns at once and prints Codex's process ID:
 
-   \`rm -f ${replyFile} ${replyFile}.exit ${replyFile}.log; nohup sh -c 'timeout -k 60 ${REVIEW_TIMEOUT_SECONDS} <the Codex command> > ${replyFile}.log 2>&1; echo $? > ${replyFile}.exit' > /dev/null 2>&1 & echo $!\`
+   \`rm -f ${replyFile} ${replyFile}.exit ${replyFile}.log; nohup sh -c 'timeout -k 60 ${REVIEW_TIMEOUT_SECONDS} codex exec -s read-only -c model=<model> -c model_reasoning_effort=medium --output-schema ${schemaFile} -o ${replyFile} - < ${promptFile} > ${replyFile}.log 2>&1; echo $? > ${replyFile}.exit' > /dev/null 2>&1 & echo $!\`
 
-3. Wait for Codex to finish. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
+4. Wait for Codex to finish. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
 
    \`timeout 570 sh -c 'while kill -0 <process ID> 2>/dev/null; do sleep 5; done'; test -f ${replyFile}.exit && echo DONE || echo RUNNING\`
 
    Never return while it prints RUNNING. Never use the Bash tool's own background option or a monitor: when your turn ends, the run takes it as your answer. Then read the exit code from \`${replyFile}.exit\`.
-4. When \`codex\` is not installed, exits non-zero, hits the timeout, or leaves the reply file empty, return ran=false with the reason.
-5. Otherwise return ran=true and the model ID, and put the reply into your result's fields, keeping the reply's own words. Never add, drop, merge or judge a finding.${notes()}`,
+5. When \`codex\` is not installed, exits non-zero or hits the timeout, return ran=false with the reason, and the last error line of \`${replyFile}.log\`.
+6. Count the findings with \`jq -e '.findings | arrays | length' ${replyFile}\`. When it fails, the reply is not in the schema: return ran=false with failureReason "the reply is not in the schema". Never read findings out of such a reply yourself.
+7. Otherwise run \`jq 'del(..|nulls)' ${replyFile}\`, and return that JSON's fields unchanged, with ran=true, the model ID, and the number step 6 printed as findingCount. Never add, drop, merge or judge a finding.${notes()}
+
+SCHEMA
+${JSON.stringify(toCodexSchema(schema))}
+SCHEMA`,
     { label, model: 'haiku', schema: codexRunSchema(schema), phase: 'Review' },
   );
   if (!run) return { ran: false, model, reason: 'the agent that runs Codex died or was skipped' };
   if (!run.ran) return { ran: false, model, reason: run.failureReason || 'Codex gave no reply' };
+  if (run.findingCount !== run.findings.length) {
+    return { ran: false, model, reason: `findings were lost on the way from Codex: ${run.findingCount} in its reply, ${run.findings.length} returned` };
+  }
   return { ran: true, model: run.model || model, reply: run };
 }
 
 /** Runs a reviewer model, then the other family's default when it fails. */
-async function runReviewerWithFallback(model, promptFile, soDir, schema, label) {
-  const first = await runReviewer(model, promptFile, soDir, schema, label);
+async function runReviewerWithFallback(model, promptFile, schema, label) {
+  const first = await runReviewer(model, promptFile, schema, label);
   if (first.ran) return first;
   const fallback = FALLBACK_REVIEWER[familyOf(model)];
   log(`${label}: ${model} did not run (${first.reason}); falling back to ${fallback}`);
-  const second = await runReviewer(fallback, promptFile, soDir, schema, `${label}-fallback`);
+  const second = await runReviewer(fallback, promptFile, schema, `${label}-fallback`);
   if (second.ran) return second;
   return { ran: false, reason: `${model}: ${first.reason}; ${fallback}: ${second.reason}` };
 }
@@ -598,7 +611,7 @@ async function runReview(tests) {
   if (!prep) return { stop: stop('failed', 'review', 'the agent that writes the review prompt died or was skipped') };
   if (prep.blockedReason) return { stop: stop('blocked', 'review', prep.blockedReason) };
 
-  const review = await runReviewerWithFallback(reviewer, prep.promptFile, prep.secondOpinionDir, REVIEW_SCHEMA, 'review');
+  const review = await runReviewerWithFallback(reviewer, prep.promptFile, REVIEW_SCHEMA, 'review');
   if (!review.ran) return { stop: stop('blocked', 'review', `no reviewer ran: ${review.reason}`) };
   outcome.reviewedBy.push(review.model);
   const findings = review.reply.findings.map((finding, i) => ({ number: i + 1, ...finding }));
@@ -623,7 +636,7 @@ async function runReview(tests) {
     phase: 'Review',
   });
   if (!recheckPrep) return { stop: stop('failed', 'review', 'the agent that writes the re-check prompt died or was skipped', { outstandingFindings: findings }) };
-  const recheck = await runReviewerWithFallback(review.model, recheckPrep.promptFile, prep.secondOpinionDir, RECHECK_SCHEMA, 'recheck');
+  const recheck = await runReviewerWithFallback(review.model, recheckPrep.promptFile, RECHECK_SCHEMA, 'recheck');
   if (!recheck.ran) return { stop: stop('blocked', 'review', `no reviewer re-checked the fixes: ${recheck.reason}`, { outstandingFindings: findings }) };
   if (!outcome.reviewedBy.includes(recheck.model)) outcome.reviewedBy.push(recheck.model);
 
