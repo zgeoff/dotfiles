@@ -41,6 +41,16 @@ test('it prints the AWS error and exits non-zero when the receive fails', () => 
   expect(result).toStrictEqual({ code: 254, stdout: '', stderr: `\n${error}\n` });
 });
 
+test('it exits non-zero with the parse error when the receive returns JSON it cannot read', () => {
+  const ctx = setupTest("echo '{'\nexit 0");
+
+  const result = ctx.qpeek(queueUrl);
+
+  expect(result.stdout).toBe('');
+  expect(result.code).not.toBe(0);
+  expect(result.stderr).toInclude('parse error');
+});
+
 test.each([
   ['prints nothing', 'exit 0'],
   ['prints an empty object', "echo '{}'\nexit 0"],
