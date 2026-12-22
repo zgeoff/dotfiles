@@ -529,8 +529,11 @@ function runBuilder(prompt, opts) {
  * reads the file as an agent of its model; a Codex reviewer runs through a
  * haiku agent that calls Codex read-only. Codex fills in the schema itself, and
  * jq counts its findings, so a finding the haiku agent drops can't pass for a
- * clean review. `approval_policy=never` keeps Codex read-only: under the user's
- * own policy, an approved request runs outside the sandbox.
+ * clean review. The user's config and the reviewed repo's `.codex` folder can
+ * both loosen the read-only sandbox. The command skips the user's config, which
+ * also holds the user's trust in the repo, and the command rules of both. It turns
+ * connected apps off and sets `approval_policy=never` itself, because the
+ * config it skips no longer does.
  */
 async function runReviewer(model, promptFile, schema, label) {
   const replyFile = promptFile.replace(/\.md$/, `-${model}-reply.json`);
@@ -550,7 +553,7 @@ async function runReviewer(model, promptFile, schema, label) {
 2. Write the schema, the JSON between the SCHEMA markers below, to ${schemaFile}, byte for byte.
 3. From the worktree root, ${worktree}, start Codex detached with this command, in the foreground. Put in the model. It returns at once and prints Codex's process ID:
 
-   \`rm -f ${replyFile} ${replyFile}.exit ${replyFile}.log; nohup sh -c 'timeout -k 60 ${REVIEW_TIMEOUT_SECONDS} codex exec -s read-only -c approval_policy=never -c model=<model> -c model_reasoning_effort=medium --output-schema ${schemaFile} -o ${replyFile} - < ${promptFile} > ${replyFile}.log 2>&1; echo $? > ${replyFile}.exit' > /dev/null 2>&1 & echo $!\`
+   \`rm -f ${replyFile} ${replyFile}.exit ${replyFile}.log; nohup sh -c 'timeout -k 60 ${REVIEW_TIMEOUT_SECONDS} codex exec -s read-only --ignore-user-config --ignore-rules --disable apps -c approval_policy=never -c model=<model> -c model_reasoning_effort=medium --output-schema ${schemaFile} -o ${replyFile} - < ${promptFile} > ${replyFile}.log 2>&1; echo $? > ${replyFile}.exit' > /dev/null 2>&1 & echo $!\`
 
 4. Wait for Codex to finish. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
 
