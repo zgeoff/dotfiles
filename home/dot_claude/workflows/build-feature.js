@@ -529,7 +529,8 @@ function runBuilder(prompt, opts) {
  * reads the file as an agent of its model; a Codex reviewer runs through a
  * haiku agent that calls Codex read-only. Codex fills in the schema itself, and
  * jq counts its findings, so a finding the haiku agent drops can't pass for a
- * clean review.
+ * clean review. `approval_policy=never` keeps Codex read-only: under the user's
+ * own policy, an approved request runs outside the sandbox.
  */
 async function runReviewer(model, promptFile, schema, label) {
   const replyFile = promptFile.replace(/\.md$/, `-${model}-reply.json`);
@@ -549,7 +550,7 @@ async function runReviewer(model, promptFile, schema, label) {
 2. Write the schema, the JSON between the SCHEMA markers below, to ${schemaFile}, byte for byte.
 3. From the worktree root, ${worktree}, start Codex detached with this command, in the foreground. Put in the model. It returns at once and prints Codex's process ID:
 
-   \`rm -f ${replyFile} ${replyFile}.exit ${replyFile}.log; nohup sh -c 'timeout -k 60 ${REVIEW_TIMEOUT_SECONDS} codex exec -s read-only -c model=<model> -c model_reasoning_effort=medium --output-schema ${schemaFile} -o ${replyFile} - < ${promptFile} > ${replyFile}.log 2>&1; echo $? > ${replyFile}.exit' > /dev/null 2>&1 & echo $!\`
+   \`rm -f ${replyFile} ${replyFile}.exit ${replyFile}.log; nohup sh -c 'timeout -k 60 ${REVIEW_TIMEOUT_SECONDS} codex exec -s read-only -c approval_policy=never -c model=<model> -c model_reasoning_effort=medium --output-schema ${schemaFile} -o ${replyFile} - < ${promptFile} > ${replyFile}.log 2>&1; echo $? > ${replyFile}.exit' > /dev/null 2>&1 & echo $!\`
 
 4. Wait for Codex to finish. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
 
@@ -589,7 +590,7 @@ function reviewPrepPrompt(tests) {
   return `Write the review prompt for the feature branch in the worktree at ${worktree}. Change no file outside ${runDir}/.
 
 1. Run \`git -C ${worktree} fetch origin\`. Find the second-opinion and engineering-principles skills: the folder holding each one's SKILL.md, from the worktree's \`.agents/skills/\` or \`.claude/skills/\` first, else from where your agent loads skills, such as \`~/.claude/skills/\`, with symlinks resolved. When either is missing, return blockedReason naming it.
-2. Copy the template in second-opinion's \`references/code-review.md\` to ${runDir}/review-prompt.md, and fill in each placeholder as that file says. Keep every other word of the template.
+2. Copy the template in second-opinion's \`references/code-review.md\`, the text inside its \`\`\`text code block and nothing else in that file, to ${runDir}/review-prompt.md, and fill in each placeholder as that file says. Keep every other word of the template.
    - \`<repo>\`: the repo's name.
    - \`<purpose>\`: one to three sentences on what the change is for, from the plan in ${planFile}, then "The whole plan is in \`.build-feature/plan.md\`." Never paste the plan.
    - \`<diff command>\`: \`git diff origin/${base}...HEAD\`.
@@ -677,7 +678,7 @@ Commit the fixes. Do not push. Return, for each finding by its number, what you 
 function recheckPrepPrompt(findings, fix, prep) {
   return `Write a re-check prompt. Change no file outside ${runDir}/.
 
-Copy the template in ${prep.secondOpinionDir}/references/recheck.md to ${runDir}/recheck-prompt.md, and fill in each placeholder as that file says. Keep every other word of the template.
+Copy the template in ${prep.secondOpinionDir}/references/recheck.md, the text inside its \`\`\`text code block and nothing else in that file, to ${runDir}/recheck-prompt.md, and fill in each placeholder as that file says. Keep every other word of the template.
 - \`<first prompt>\`: ${prep.promptFile}
 - \`<reviewed>\`: commit ${prep.reviewedHead}
 - \`<findings>\`: each finding below, numbered, with what was done about it, from the outcomes and the fixer's summary below, keeping every fact either gives. Say what changed, and never that a finding is closed.

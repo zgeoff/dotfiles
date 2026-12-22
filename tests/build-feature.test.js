@@ -272,7 +272,7 @@ describe('build-feature review', () => {
   test('every reviewer reads the prompt the run filled from the code-review template', async () => {
     const run = await dryRun({ args: { review: 'opus' } });
     const prep = run.prompt('review-prompt');
-    expect(prep).toContain("Copy the template in second-opinion's `references/code-review.md`");
+    expect(prep).toContain("Copy the template in second-opinion's `references/code-review.md`, the text inside its ```text code block and nothing else in that file");
     expect(prep).toContain("engineering-principles' SKILL.md in full");
     expect(prep).toContain('"Accepted risks" section');
     expect(prep).toContain('TESTS\nbun test: 12 pass, 0 fail');
@@ -285,7 +285,7 @@ describe('build-feature review', () => {
     const run = await dryRun();
     const prompt = run.prompt('review');
     const replyFile = reviewPrep.promptFile.replace('.md', '-sol-reply.json');
-    expect(prompt).toContain('timeout -k 60 900 codex exec -s read-only -c model=<model> -c model_reasoning_effort=medium');
+    expect(prompt).toContain('timeout -k 60 900 codex exec -s read-only -c approval_policy=never -c model=<model> -c model_reasoning_effort=medium');
     expect(prompt).toContain(`--output-schema ${replyFile}.schema -o ${replyFile} - < ${reviewPrep.promptFile}`);
     expect(prompt).toContain('while kill -0');
     expect(prompt).toContain(`rm -f ${replyFile}`);
@@ -365,7 +365,7 @@ describe('build-feature review', () => {
     expect(fix).toContain('/skills/engineering-principles/SKILL.md');
     expect(fix).toContain('/skills/second-opinion/references/code-review.md');
     const recheck = run.prompt('recheck-prompt');
-    expect(recheck).toContain('/skills/second-opinion/references/recheck.md');
+    expect(recheck).toContain('/skills/second-opinion/references/recheck.md, the text inside its ```text code block and nothing else in that file');
     expect(recheck).toContain('`git diff abc1234..HEAD`');
     expect(recheck).toContain(reviewPrep.promptFile);
     expect(run.prompt('recheck')).toContain('recheck-prompt.md');
