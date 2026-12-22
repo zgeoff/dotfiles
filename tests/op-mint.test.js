@@ -101,6 +101,31 @@ test('it mints the atc profile with write access to the atc vault, into the repo
   });
 });
 
+test('it mints the mindbutter profile with write access to the mindbutter vault, into the repo settings', () => {
+  const ctx = setupTest();
+  const repo = ctx.makeRepo('mindbutter');
+
+  const result = ctx.mint('mindbutter');
+
+  expect(result.code).toBe(0);
+  expect(ctx.readCalls()).toMatch(/^service-account create claude-mindbutter-\d{8} --expires-in=30d --vault mindbutter:read_items,write_items --format=json\n$/u);
+  expect(JSON.parse(readFileSync(join(repo, '.claude/settings.local.json'), 'utf8'))).toStrictEqual({
+    env: {
+      OP_SERVICE_ACCOUNT_TOKEN: 'kettle',
+      CLOUD_FILES_URL: 'https://files.geoff.cloud/api/files',
+      CLOUD_FILES_TOKEN_REF: 'op://mindbutter/files-upload-token/credential',
+    },
+  });
+});
+
+test('it lists the mindbutter profile with its vault and settings file', () => {
+  const ctx = setupTest();
+
+  const result = ctx.mint('--list');
+
+  expect(result.stdout).toInclude(`mindbutter   --vault mindbutter:read_items,write_items\n             -> ${ctx.home}/projects/mindbutter/.claude/settings.local.json\n`);
+});
+
 // An earlier setting name is built from parts so that no source line spells it.
 const earlier = (prefix, suffix) => [prefix, suffix].join('_');
 
