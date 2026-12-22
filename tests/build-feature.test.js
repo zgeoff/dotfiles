@@ -299,6 +299,8 @@ describe('build-feature review', () => {
     ['a clean review', JSON.stringify({ findings: [], wouldMerge: 'yes' }), 0, '0'],
     ['prose', 'Two findings. The quota counts a refund twice.', 5, ''],
     ['JSON with no findings list', JSON.stringify({ wouldMerge: 'yes' }), 4, ''],
+    ['findings that are no list', JSON.stringify({ findings: 'none', wouldMerge: 'yes' }), 4, ''],
+    ['a reply that leaves out a required field', JSON.stringify({ findings: [] }), 4, ''],
     ['an empty reply', '', 4, ''],
   ])('the count command reads %s', async (_, reply, status, stdout) => {
     const run = await dryRun();

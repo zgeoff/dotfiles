@@ -534,6 +534,7 @@ function runBuilder(prompt, opts) {
 async function runReviewer(model, promptFile, schema, label) {
   const replyFile = promptFile.replace(/\.md$/, `-${model}-reply.json`);
   const schemaFile = `${replyFile}.schema`;
+  const hasFields = schema.required.map((field) => `has("${field}")`).join(' and ');
   if (familyOf(model) === 'claude') {
     const reply = await agent(
       `Read ${promptFile} and do what it asks: it is your whole task. Run each command from the worktree at ${worktree}. Read only, and change no file. Return what it asks you to report, in the fields of your result.${notes()}`,
@@ -556,7 +557,7 @@ async function runReviewer(model, promptFile, schema, label) {
 
    Never return while it prints RUNNING. Never use the Bash tool's own background option or a monitor: when your turn ends, the run takes it as your answer. Then read the exit code from \`${replyFile}.exit\`.
 5. When \`codex\` is not installed, exits non-zero or hits the timeout, return ran=false with the reason, and the last error line of \`${replyFile}.log\`.
-6. Count the findings with \`jq -e '.findings | arrays | length' ${replyFile}\`. When it fails, the reply is not in the schema: return ran=false with failureReason "the reply is not in the schema". Never read findings out of such a reply yourself.
+6. Count the findings with \`jq -e 'select(${hasFields}) | .findings | arrays | length' ${replyFile}\`. When it fails, the reply is not in the schema: return ran=false with failureReason "the reply is not in the schema". Never read findings out of such a reply yourself.
 7. Otherwise run \`jq 'del(..|nulls)' ${replyFile}\`, and return that JSON's fields unchanged, with ran=true, the model ID, and the number step 6 printed as findingCount. Never add, drop, merge or judge a finding.${notes()}
 
 SCHEMA
