@@ -529,10 +529,11 @@ function runBuilder(prompt, opts) {
  * reads the file as an agent of its model; a Codex reviewer runs through a
  * haiku agent that calls Codex read-only. Codex fills in the schema itself, and
  * jq counts its findings, so a finding the haiku agent drops can't pass for a
- * clean review. Codex loads no config or command rules, the user's or the
- * reviewed repo's, because both can loosen the read-only sandbox. With the
- * user's config skipped, the command itself turns connected apps off and sets
- * `approval_policy=never`, so Codex never asks to leave the sandbox.
+ * clean review. The user's config and the reviewed repo's `.codex` folder can
+ * both loosen the read-only sandbox. The command skips the user's config, which
+ * also holds the user's trust in the repo, and every command rule. It turns
+ * connected apps off and sets `approval_policy=never` itself, because the
+ * config it skips no longer does.
  */
 async function runReviewer(model, promptFile, schema, label) {
   const replyFile = promptFile.replace(/\.md$/, `-${model}-reply.json`);
