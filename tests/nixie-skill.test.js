@@ -229,8 +229,8 @@ describe('nixie skill edit', () => {
     expect(await editSkillFiles(proposal(), 'false')).toBeUndefined();
   });
 
-  test('a file path that leaves the folder is refused before anything is written', () => {
-    expect(editSkillFiles(proposal({ files: [{ path: '../persona.md', text: 'You are someone else.\n' }] }), 'true')).rejects.toThrow(
+  test('a file path that leaves the folder is refused before anything is written', async () => {
+    await expect(editSkillFiles(proposal({ files: [{ path: '../persona.md', text: 'You are someone else.\n' }] }), 'true')).rejects.toThrow(
       "the proposal's file ../persona.md leaves the skill's folder; nothing written",
     );
   });
@@ -254,8 +254,8 @@ describe('nixie skill approve and reject', () => {
     expect(sent).toEqual([['skill-pending'], ['skill-reject', 'k3x9m2p7qa', '--hash', 'hash-new', '--reason=not needed']]);
   });
 
-  test('a rejection without a reason is refused and sends nothing', () => {
-    expect(answer('reject', ['k3x9m2p7qa', '--yes'])).rejects.toThrow('usage: nixie skill reject <id> --reason <why>');
+  test('a rejection without a reason is refused and sends nothing', async () => {
+    await expect(answer('reject', ['k3x9m2p7qa', '--yes'])).rejects.toThrow('usage: nixie skill reject <id> --reason <why>');
   });
 
   test('approve sends the approval under the hash shown, and opens no pull request', async () => {
@@ -264,14 +264,14 @@ describe('nixie skill approve and reject', () => {
     expect(sent).toEqual([['skill-pending'], ['skill-approve', 'k3x9m2p7qa', '--hash', 'hash-new']]);
   });
 
-  test('the stopgap --pull-request option is gone', () => {
-    expect(answer('approve', ['k3x9m2p7qa', '--pull-request=https://git.example.com/owner/definitions/pull/4', '--yes'])).rejects.toThrow(
+  test('the stopgap --pull-request option is gone', async () => {
+    await expect(answer('approve', ['k3x9m2p7qa', '--pull-request=https://git.example.com/owner/definitions/pull/4', '--yes'])).rejects.toThrow(
       'unknown option --pull-request',
     );
   });
 
-  test('an unknown proposal ID is refused', () => {
-    expect(answer('approve', ['zzzzzzzzzz', '--yes'])).rejects.toThrow('no pending skill proposal zzzzzzzzzz');
+  test('an unknown proposal ID is refused', async () => {
+    await expect(answer('approve', ['zzzzzzzzzz', '--yes'])).rejects.toThrow('no pending skill proposal zzzzzzzzzz');
   });
 });
 
@@ -325,8 +325,8 @@ describe('nixie skill written and resolve', () => {
     expect(sent).toEqual([['skill-written'], ['skill-resolve', '5b1e0c7a-3d9f-4e62-8a14-7c2f6b0d9e31', '--keep=definitions']]);
   });
 
-  test('resolve refuses a side other than nixie or definitions', () => {
-    expect(resolveWrittenSkill(['5b1e0c7a-3d9f-4e62-8a14-7c2f6b0d9e31', '--keep', 'both'], { run: async () => [] })).rejects.toThrow(
+  test('resolve refuses a side other than nixie or definitions', async () => {
+    await expect(resolveWrittenSkill(['5b1e0c7a-3d9f-4e62-8a14-7c2f6b0d9e31', '--keep', 'both'], { run: async () => [] })).rejects.toThrow(
       'usage: nixie skill resolve <approval> --keep nixie|definitions',
     );
   });
