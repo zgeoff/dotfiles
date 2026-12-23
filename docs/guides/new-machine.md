@@ -4,13 +4,13 @@ Follow these steps to bring a new Arch, macOS or WSL machine onto the dotfiles. 
 
 ## Copy the age key
 
-Copy the age identity key to `~/.config/chezmoi/key.txt`, and give it mode 600:
+Copy the chezmoi age key from your personal 1Password vault into `~/.config/chezmoi/key.txt`. Then give it mode 600:
 
 ```sh
 chmod 600 ~/.config/chezmoi/key.txt
 ```
 
-The key comes from outside the repo. Never commit it: anyone with the key can decrypt every secret in the repo.
+Never commit the key: anyone with it can decrypt every secret in the repo.
 
 ## Install chezmoi and apply the repo
 
