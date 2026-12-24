@@ -44,7 +44,18 @@ HOME
 owned=$(cat <<'SERVERS'
 {
   "atc": { "type": "stdio", "command": "\($home)/.local/bin/atc", "args": ["mcp"], "env": {} },
-  "atc-geoffcloud": { "type": "stdio", "command": "atc", "args": ["--daemon", "geoffcloud", "mcp"], "env": {} },
+  "atc-geoffcloud-ovh": {
+    "type": "stdio",
+    "command": "atc",
+    "args": ["--daemon", "geoffcloud-ovh", "mcp"],
+    "env": {}
+  },
+  "atc-geoffcloud-home": {
+    "type": "stdio",
+    "command": "atc",
+    "args": ["--daemon", "geoffcloud-home", "mcp"],
+    "env": {}
+  },
   "linear-server": { "type": "http", "url": "https://mcp.linear.app/mcp" },
   "cloudflare": { "type": "http", "url": "https://mcp.cloudflare.com/mcp" },
   "axiom": {
