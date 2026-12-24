@@ -7,7 +7,7 @@
       "devDependencies": {
         "@types/bun": "1.5.0",
         "@zgeoff/chex": "0.10.8",
-        "@zgeoff/diet": "0.3.19",
+        "@zgeoff/diet": "0.3.21",
         "lefthook": "2.3.2",
       },
     },
@@ -107,7 +107,7 @@
 
     "@zgeoff/commitlint-config": ["@zgeoff/commitlint-config@0.1.2", "", { "peerDependencies": { "@commitlint/cli": ">=21.0.0" } }, "sha512-D5OJIMD4wBDJ4ad1z8LubHoRQNYDRtwu3LCGZj9m2TLmnpLuuN82/myTx6U7pBSteUGpqH19EJhTIthLCi1Vvg=="],
 
-    "@zgeoff/diet": ["@zgeoff/diet@0.3.19", "", { "bin": { "diet": "diet.sh" } }, "sha512-HQFX8n4IwYXsAVgxE9iPlRml3y7+9XG9twe7q8BU+nOKs5h2IzR/9HF0ykqIO0Lelna6Y3UuVdtWK4HzlkPUlA=="],
+    "@zgeoff/diet": ["@zgeoff/diet@0.3.21", "", { "bin": { "diet": "diet.sh" } }, "sha512-2wX/sdzaOOI5g7sLIAZ9RoUgBqEucZfF0Cxmc02AWLREzV/LE2QSUvclYzL+qjsKXLX/zHU4q1dCntBmCG4iMQ=="],
 
     "@zgeoff/std": ["@zgeoff/std@0.8.2", "", {}, "sha512-3GwQndxinmtbsNq8VWFFYSgtcYgBtg5PjPUNw9XyZXFqpyulndaxYaGrHr36VCN92l0NtbxDDzcnCTpflDYKFQ=="],
 
