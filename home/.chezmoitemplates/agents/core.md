@@ -52,9 +52,10 @@ Make each message stand on its own: name things in full, and don't lean on earli
 
 # Branches and pull requests
 
-- Work on a fresh branch cut from `main`, in its own worktree. Make the worktree with `wt switch --create <branch> --base main`, which puts it at `.worktrees/<branch>` and installs the dependencies. Work from that folder: in the agent shell, `wt` doesn't change directory for you. Remove the worktree with `wt remove` once the work lands. Never work on `main` or on top of the current branch, unless I name another base, as for a stacked PR, or tell you to work in place or push straight to `main`. Never run `wt merge`: every change lands through a PR.
+- Work on a fresh branch cut from `main`, in its own worktree. Make the worktree with `wt switch --create <branch> --base main`, which puts it at `.worktrees/<branch>` and installs the dependencies. Work from that folder: in the agent shell, `wt` doesn't change directory for you. Remove the worktree with `wt remove` once the work lands. Never work on `main`. Work on top of another branch only in a stack, or when I name that branch as the base. Work in place or push straight to `main` only when I tell you to. Never run `wt merge`: every change lands through a PR.
 - Write each commit message as a Conventional Commit in the imperative mood ("add X", never "added X"). Write the PR title as one too, because a squash merge makes it the commit subject.
 - Do related work in the same PR, whatever its size, including each defect you meet along the way. I'd rather review one bigger PR than track a follow-up. File a follow-up issue only for work in another repo, or work that needs my decision.
+- When one change needs another that isn't merged yet, load the `gh-stack` skill and put them up as a stack. Merge the stack in one step, never one PR at a time.
 - Before folding an issue's work into another PR, or closing an issue via a different PR, check for an existing open PR on that issue first.
 - Merge a PR only when I name it or its stack in chat ("merge #150") or give you explicit broader permission, and only after CI is green and every review finding is answered.
 - Do not add attribution lines (Co-authored-by, "Generated with", session URLs) to commit messages or PR descriptions.
