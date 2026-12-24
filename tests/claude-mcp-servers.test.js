@@ -8,7 +8,8 @@ import { renderTemplate } from './test-utils/render-template.js';
 const homeDir = '/home/wren';
 const ownedNames = [
   'atc',
-  'atc-geoffcloud',
+  'atc-geoffcloud-ovh',
+  'atc-geoffcloud-home',
   'linear-server',
   'cloudflare',
   'axiom',
