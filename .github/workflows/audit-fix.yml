@@ -7,7 +7,7 @@
 # nothing, because the job audits only the default branch. A failed run of a
 # pull request, or from another repository, starts nothing either, because a
 # fork's branch can be named main. It needs Bun 1.4.0 or newer in .bun-version
-# and the repo-sync App secrets.
+# and the repo-sync App secrets in the repo-sync environment.
 name: Audit fix
 
 on:
@@ -33,7 +33,7 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository)
     permissions:
       contents: read
-    uses: zgeoff/tools/.github/workflows/audit-fix.yml@5ccac1f3e2ccff28491ed672b3e330d64843d8b0 # main
+    uses: zgeoff/tools/.github/workflows/audit-fix.yml@b59f52d169a45155b7f427638420355ffc5f9cf7 # main
     secrets:
       REPO_SYNC_APP_CLIENT_ID: ${{ secrets.REPO_SYNC_APP_CLIENT_ID }}
       REPO_SYNC_APP_PRIVATE_KEY: ${{ secrets.REPO_SYNC_APP_PRIVATE_KEY }}
