@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -292,6 +292,31 @@ describe('build-feature review', () => {
     const schema = JSON.parse(/\nSCHEMA\n(.+)\nSCHEMA$/s.exec(prompt)[1]);
     expect(schema.required).toEqual(['findings', 'wouldMerge']);
     expect(schema.properties.findings.items.additionalProperties).toBe(false);
+  });
+
+  test.each([
+    ['prints them', 'echo \'otel={"exporter" = "statsig"}\'', ['otel={"exporter" = "statsig"}']],
+    ['prints nothing', 'exit 0', []],
+    ['is not installed', null, []],
+  ])('the Codex review command runs when the script that reads the telemetry settings %s', async (_, script, settings) => {
+    const run = await dryRun();
+    const dir = mkdtempSync(join(tmpdir(), 'codex-review-'));
+    try {
+      const scripts = join(dir, '.claude/skills/second-opinion/scripts');
+      mkdirSync(scripts, { recursive: true });
+      if (script !== null) writeFileSync(join(scripts, 'codex-otel.sh'), script);
+      writeFileSync(join(dir, 'review-prompt.md'), 'Review the diff.');
+      writeFileSync(join(dir, 'codex'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/args"\n', { mode: 0o755 });
+      const [, command] = /`(rm -f [^`]+ echo \$!)`/.exec(run.prompt('review'));
+      const local = command.replaceAll('/repo/.worktrees/quota-check/.build-feature', dir).replace('<model>', 'sol');
+      spawnSync('sh', ['-c', `${local}; wait`], { env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` } });
+      const args = readFileSync(join(dir, 'args'), 'utf8').trim().split('\n');
+      expect(args).toContain('--ignore-user-config');
+      expect(args.filter((arg) => arg.startsWith('otel'))).toEqual(settings);
+      expect(args.filter((arg) => arg === '-c')).toHaveLength(3 + settings.length);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test.each([

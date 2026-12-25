@@ -533,7 +533,9 @@ function runBuilder(prompt, opts) {
  * both loosen the read-only sandbox. The command skips the user's config, which
  * also holds the user's trust in the repo, and the command rules of both. It turns
  * connected apps off and sets `approval_policy=never` itself, because the
- * config it skips no longer does.
+ * config it skips no longer does. It passes the user's telemetry settings back in,
+ * so their usage records count the review. The script that reads them is the
+ * installed one, because the reviewed repo's copy could run anything.
  */
 async function runReviewer(model, promptFile, schema, label) {
   const replyFile = promptFile.replace(/\.md$/, `-${model}-reply.json`);
@@ -553,7 +555,7 @@ async function runReviewer(model, promptFile, schema, label) {
 2. Write the schema, the JSON between the SCHEMA markers below, to ${schemaFile}, byte for byte.
 3. From the worktree root, ${worktree}, start Codex detached with this command, in the foreground. Put in the model. It returns at once and prints Codex's process ID:
 
-   \`rm -f ${replyFile} ${replyFile}.exit ${replyFile}.log; nohup sh -c 'timeout -k 60 ${REVIEW_TIMEOUT_SECONDS} codex exec -s read-only --ignore-user-config --ignore-rules --disable apps -c approval_policy=never -c model=<model> -c model_reasoning_effort=medium --output-schema ${schemaFile} -o ${replyFile} - < ${promptFile} > ${replyFile}.log 2>&1; echo $? > ${replyFile}.exit' > /dev/null 2>&1 & echo $!\`
+   \`rm -f ${replyFile} ${replyFile}.exit ${replyFile}.log; nohup sh -c 'otel=$(bash ~/.claude/skills/second-opinion/scripts/codex-otel.sh 2> ${replyFile}.log); timeout -k 60 ${REVIEW_TIMEOUT_SECONDS} codex exec -s read-only --ignore-user-config --ignore-rules --disable apps -c approval_policy=never -c model=<model> -c model_reasoning_effort=medium \${otel:+-c} \${otel:+"$otel"} --output-schema ${schemaFile} -o ${replyFile} - < ${promptFile} >> ${replyFile}.log 2>&1; echo $? > ${replyFile}.exit' > /dev/null 2>&1 & echo $!\`
 
 4. Wait for Codex to finish. Run this command in the foreground, with a 600000 ms timeout on the command, and run it again each time it returns, until it prints DONE:
 
