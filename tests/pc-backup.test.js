@@ -1,5 +1,5 @@
 import { expect, onTestFinished, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,11 +15,16 @@ function setupTest() {
   mkdirSync(config, { recursive: true });
   mkdirSync(bin);
   // stands in for restic, and records its arguments one a line
-  writeFileSync(join(bin, 'restic'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${calls}'\n`);
-  chmodSync(join(bin, 'restic'), 0o755);
+  const writeRestic = (exitCode) => {
+    writeFileSync(join(bin, 'restic'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${calls}'\nexit ${exitCode}\n`);
+    chmodSync(join(bin, 'restic'), 0o755);
+  };
+  writeRestic(0);
 
   return {
     home,
+    failRestic: () => writeRestic(3),
+    linkFolder: (target, name) => symlinkSync(join(home, target), join(home, name)),
     writeFolders: (text) => writeFileSync(join(config, 'folders'), text),
     writePassword: () => writeFileSync(join(config, 'password'), 'correct horse\n'),
     makeFolder: (name) => mkdirSync(join(home, name)),
@@ -52,11 +57,42 @@ test('it backs up each listed folder over ssh, skipping comments and blank lines
   expect(ctx.readCalls()).toStrictEqual([
     ...buildResticArgs(ctx.home),
     'backup',
-    '--exclude-caches',
     '--',
     `${ctx.home}/Pictures`,
     `${ctx.home}/tax returns`,
   ]);
+});
+
+test('it backs up the folder that a listed link names, from a list with Windows line endings', () => {
+  const ctx = setupTest();
+  ctx.writePassword();
+  ctx.makeFolder('Pictures');
+  ctx.linkFolder('Pictures', 'photos');
+  ctx.writeFolders('~/photos\r\n\r\n');
+
+  expect(ctx.run('run')).toStrictEqual({ exitCode: 0, stdout: '', stderr: '' });
+  expect(ctx.readCalls()).toStrictEqual([...buildResticArgs(ctx.home), 'backup', '--', `${ctx.home}/Pictures`]);
+});
+
+test('it fails when restic fails', () => {
+  const ctx = setupTest();
+  ctx.writePassword();
+  ctx.makeFolder('Pictures');
+  ctx.writeFolders('~/Pictures\n');
+  ctx.failRestic();
+
+  expect(ctx.run('run').exitCode).toBe(3);
+});
+
+test.each([
+  ['init', 'init'],
+  ['list', 'snapshots'],
+])('it runs %s as restic %s', (name, resticCommand) => {
+  const ctx = setupTest();
+  ctx.writePassword();
+
+  expect(ctx.run(name)).toStrictEqual({ exitCode: 0, stdout: '', stderr: '' });
+  expect(ctx.readCalls()).toStrictEqual([...buildResticArgs(ctx.home), resticCommand]);
 });
 
 test('it succeeds and starts no backup when the list names no folder', () => {

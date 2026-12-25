@@ -30,6 +30,8 @@ back_up() {
   local line folder
   local folders=()
   while IFS= read -r line || [ -n "$line" ]; do
+    # Windows editors end a line in a carriage return
+    line=${line%$'\r'}
     [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
     folder=${line/#\~\//$HOME/}
     # a folder that is gone fails the run, so a typo or a drive that isn't mounted shows
@@ -37,14 +39,15 @@ back_up() {
       echo "pc-backup: no folder at $folder" >&2
       return 1
     }
-    folders+=("$folder")
+    # restic saves a link as a link, so give it the folder that a link names
+    folders+=("$(realpath -- "$folder")")
   done < "$config/folders"
 
   if [ "${#folders[@]}" = 0 ]; then
     echo "pc-backup: $config/folders lists no folder, so there is nothing to back up"
     return
   fi
-  run_restic backup --exclude-caches -- "${folders[@]}"
+  run_restic backup -- "${folders[@]}"
 }
 
 case ${1:-} in
