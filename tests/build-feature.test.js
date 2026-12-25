@@ -295,6 +295,29 @@ describe('build-feature review', () => {
   });
 
   test.each([
+    ['an exporter', '[otel]\nenvironment = "dev"\nexporter = { otlp-http = { endpoint = "http://127.0.0.1:9/v1/logs", protocol = "json" } }\n\n[notice]\nexporter = "none"\n', ['otel.exporter={ otlp-http = { endpoint = "http://127.0.0.1:9/v1/logs", protocol = "json" } }']],
+    ['no exporter', '[notice]\nexporter = "none"\n', []],
+    ['no config file', null, []],
+  ])('the Codex review command passes on the telemetry exporter of a user with %s', async (_, config, exporters) => {
+    const run = await dryRun();
+    const dir = mkdtempSync(join(tmpdir(), 'codex-review-'));
+    try {
+      if (config !== null) writeFileSync(join(dir, 'config.toml'), config);
+      writeFileSync(join(dir, 'review-prompt.md'), 'Review the diff.');
+      writeFileSync(join(dir, 'codex'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$CODEX_HOME/args"\n', { mode: 0o755 });
+      const [, command] = /`(rm -f [^`]+ echo \$!)`/.exec(run.prompt('review'));
+      const local = command.replaceAll('/repo/.worktrees/quota-check/.build-feature', dir).replace('<model>', 'sol');
+      spawnSync('sh', ['-c', `${local}; wait`], { env: { ...process.env, CODEX_HOME: dir, PATH: `${dir}:${process.env.PATH}` } });
+      const args = readFileSync(join(dir, 'args'), 'utf8').trim().split('\n');
+      expect(args).toContain('--ignore-user-config');
+      expect(args.filter((arg) => arg.startsWith('otel'))).toEqual(exporters);
+      expect(args.filter((arg) => arg === '-c')).toHaveLength(3 + exporters.length);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
     ['two findings', JSON.stringify({ findings: [refundRisk, labelDefect], wouldMerge: 'no' }), 0, '2'],
     ['a clean review', JSON.stringify({ findings: [], wouldMerge: 'yes' }), 0, '0'],
     ['prose', 'Two findings. The quota counts a refund twice.', 5, ''],
