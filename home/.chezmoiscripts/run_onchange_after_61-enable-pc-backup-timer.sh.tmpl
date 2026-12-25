@@ -1,0 +1,8 @@
+{{- if and .wsl (hasKey . "personal") .personal -}}
+#!/usr/bin/env bash
+# pc-backup.timer hash: {{ include "dot_config/systemd/user/pc-backup.timer" | sha256sum }}
+set -euo pipefail
+command -v systemctl >/dev/null || exit 0
+systemctl --user daemon-reload
+systemctl --user enable --now pc-backup.timer
+{{- end }}

@@ -1,0 +1,2 @@
+# The folders that pc-backup copies to the home server each day, one absolute path or ~/ path a line.
+# Windows drives are under /mnt, such as /mnt/c/Users/<name>/Pictures.

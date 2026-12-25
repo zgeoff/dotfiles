@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# pc-backup: back up the folders listed in ~/.config/pc-backup/folders to the home server, with
+# restic over SSH. The server's forced command only adds snapshots, so this machine can't delete one.
+#
+#   pc-backup init     make the repository, once
+#   pc-backup run      back up the listed folders; the timer runs this each day
+#   pc-backup list     list the snapshots
+#   pc-backup restore <snapshot> <folder>
+#                      restore a snapshot, such as latest, into a folder
+#
+# The key is ~/.ssh/pc-backup. The password is ~/.config/pc-backup/password, with a copy in 1Password.
+set -euo pipefail
+
+config=${PC_BACKUP_CONFIG:-$HOME/.config/pc-backup}
+server=pc-backup@geoffcloud-home
+
+run_restic() {
+  [ -s "$config/password" ] || {
+    echo "pc-backup: $config/password is missing; restore it from 1Password" >&2
+    return 1
+  }
+  # restic starts this in place of rclone and speaks to it on stdin and stdout; the server ignores
+  # the command and runs its own
+  restic --repo rclone:pc-backup --password-file "$config/password" \
+    --option "rclone.program=ssh -o BatchMode=yes -o IdentitiesOnly=yes -i $HOME/.ssh/pc-backup $server rclone" \
+    "$@"
+}
+
+back_up() {
+  local line folder
+  local folders=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    folder=${line/#\~\//$HOME/}
+    # a folder that is gone fails the run, so a typo or a drive that isn't mounted shows
+    [ -d "$folder" ] || {
+      echo "pc-backup: no folder at $folder" >&2
+      return 1
+    }
+    folders+=("$folder")
+  done < "$config/folders"
+
+  if [ "${#folders[@]}" = 0 ]; then
+    echo "pc-backup: $config/folders lists no folder, so there is nothing to back up"
+    return
+  fi
+  run_restic backup --exclude-caches -- "${folders[@]}"
+}
+
+case ${1:-} in
+  init) run_restic init ;;
+  run) back_up ;;
+  list) run_restic snapshots ;;
+  restore)
+    [ "$#" = 3 ] || { echo "usage: pc-backup restore <snapshot> <folder>" >&2; exit 2; }
+    run_restic restore "$2" --target "$3"
+    ;;
+  *)
+    echo "usage: pc-backup init | run | list | restore <snapshot> <folder>" >&2
+    exit 2
+    ;;
+esac

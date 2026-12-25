@@ -33,8 +33,21 @@ packages/**
 .local/bin/zed
 {{ end }}
 
+{{ if not (and .wsl (hasKey . "personal") .personal) }}
+# backs up the PC, which is the personal WSL machine
+.local/bin/pc-backup
+.config/pc-backup
+.config/pc-backup/**
+.config/systemd/user/pc-backup.service
+.config/systemd/user/pc-backup.timer
+{{ end }}
+
 {{ if not (and (hasKey . "personal") .personal) }}
 # Personal machines only. tests/machine-split.test.js reads this block.
+# backs up to the owner's home server
+.local/bin/pc-backup
+.config/pc-backup
+.config/pc-backup/**
 # mints tokens against the personal 1Password account
 .local/bin/op-mint
 # reaches the personal 1Password vaults
