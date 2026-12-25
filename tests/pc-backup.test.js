@@ -43,7 +43,7 @@ const buildResticArgs = (home) => [
   '--password-file',
   `${home}/.config/pc-backup/password`,
   '--option',
-  `rclone.program=ssh -o BatchMode=yes -o IdentitiesOnly=yes -o HostKeyAlias=geoffcloud-home -p 2222 -i ${home}/.ssh/pc-backup pc-backup@geoffcloud-home rclone`,
+  `rclone.program=ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=geoffcloud-home -p 2222 -i ~/.ssh/pc-backup pc-backup@geoffcloud-home rclone`,
 ];
 
 test('it backs up each listed folder over ssh, skipping comments and blank lines', () => {
