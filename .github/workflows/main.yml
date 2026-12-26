@@ -27,9 +27,9 @@ jobs:
     permissions:
       contents: read
       actions: read # reads past runs to find the base
-    uses: zgeoff/tools/.github/workflows/pick-tests.yml@65fc6f8125a4af7492bf0ad8688fa43935a714a7 # main
+    uses: zgeoff/tools/.github/workflows/pick-tests.yml@ce91646b80c52d577dd1ed944fdc901af04831c7 # main
     with:
       only: ${{ inputs.tests }}
 
   checks:
-    uses: zgeoff/tools/.github/workflows/checks.yml@65fc6f8125a4af7492bf0ad8688fa43935a714a7 # main
+    uses: zgeoff/tools/.github/workflows/checks.yml@ce91646b80c52d577dd1ed944fdc901af04831c7 # main
