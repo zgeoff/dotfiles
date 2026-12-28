@@ -369,3 +369,20 @@ test('#renew rejects an argument other than --all without minting', () => {
 
   expect({ code: result.code, calledOpWin: ctx.hasCalls() }).toStrictEqual({ code: 2, calledOpWin: false });
 });
+
+test('it leaves the settings file as it was when 1Password prints a token and then fails', () => {
+  const ctx = setupTest();
+  const settings = join(ctx.home, '.claude/settings.json');
+  ctx.writeSettings(settings, { OP_SERVICE_ACCOUNT_TOKEN: 'anvil' });
+  writeFileSync(join(ctx.home, 'bin/op-win'), `#!/bin/sh\nprintf '{"token":"kettle"}\\n'\nexit 9\n`);
+  const before = readFileSync(settings, 'utf8');
+
+  const result = ctx.mint('global');
+
+  expect({ ...result, settings: readFileSync(settings, 'utf8') }).toStrictEqual({
+    code: 1,
+    stdout: '',
+    stderr: 'op-mint: mint failed\n',
+    settings: before,
+  });
+});

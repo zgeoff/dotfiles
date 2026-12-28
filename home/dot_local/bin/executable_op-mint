@@ -164,8 +164,10 @@ op_mint() {
   # Read the clock before the mint, so the recorded time is never later than the real one.
   expires_at="$(jq -rn --argjson days "$token_days" 'now + $days * 86400 | todate')"
   # shellcheck disable=SC2086 # $vaults is a list of flags
-  token="$(env -u OP_SERVICE_ACCOUNT_TOKEN "$op_bin" service-account create "$name" \
-    --expires-in="${token_days}d" $vaults --format=json | tr -d '\r' | jq -r .token)"
+  # Parse after the mint, so that a failing op is not hidden by the exit status of a pipeline.
+  reply="$(env -u OP_SERVICE_ACCOUNT_TOKEN "$op_bin" service-account create "$name" \
+    --expires-in="${token_days}d" $vaults --format=json)" || { echo "op-mint: mint failed" >&2; exit 1; }
+  token="$(printf '%s\n' "$reply" | tr -d '\r' | jq -r .token)"
   [ -n "$token" ] && [ "$token" != null ] || { echo "op-mint: mint failed" >&2; exit 1; }
 
   [ -f "$settings" ] || echo '{}' > "$settings"
