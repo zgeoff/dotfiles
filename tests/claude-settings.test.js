@@ -339,7 +339,7 @@ test('it adds the token expiry hook once over two applies and keeps a foreign Se
   expect(JSON.parse(result.stdout.toString()).hooks.SessionStart).toStrictEqual([
     foreign,
     {
-      matcher: 'startup|resume',
+      matcher: 'startup|resume|fork',
       hooks: [{ type: 'command', command: 'sh "/home/wren/.claude/hooks/warn-token-expiry.sh"', timeout: 10 }],
     },
   ]);

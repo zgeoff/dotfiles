@@ -140,7 +140,7 @@ printf '%s' "$current" | jq --indent 2 --argjson automode "$automode" --argjson 
   | "sh \"{{ .chezmoi.homeDir }}/.claude/hooks/warn-token-expiry.sh\"" as $warn
   | .hooks.SessionStart |= (
       (. // []) | if any(.[]; any(.hooks[]?; .command == $warn)) then .
-      else . + [{ "matcher": "startup|resume", "hooks": [{ "type": "command", "command": $warn, "timeout": 10 }] }] end
+      else . + [{ "matcher": "startup|resume|fork", "hooks": [{ "type": "command", "command": $warn, "timeout": 10 }] }] end
     )
 {{- end }}
 {{- if not (and (hasKey . "personal") .personal) }}
