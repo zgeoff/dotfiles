@@ -9,10 +9,22 @@
 # did not start has both. It removes every `env` key of an earlier upload setting name, so an
 # existing file migrates.
 #
+# A token lasts 30 days. Each mint records when it ends in
+# `env.OP_SERVICE_ACCOUNT_TOKEN_EXPIRES_AT`. `--check` works offline: it lists each
+# profile whose token has expired, expires within 5 days or has no readable expiry,
+# and exits 1 when it lists any. `--renew` mints again for those profiles, or with
+# `--all` for every profile that has a token.
+#
 #   op-mint <profile>     # global | vers | cloud | boxxy | nixie | noslop | osrs | pepys | wow-forever | imp | atc | mindbutter
 #   op-mint --list
+#   op-mint --check
+#   op-mint --renew [--all]
 
 set -eu
+
+profiles="global vers cloud boxxy nixie noslop osrs pepys wow-forever imp atc mindbutter"
+token_days=30
+warn_days=5
 
 profile_vaults() {
   case "$1" in
@@ -52,13 +64,84 @@ profile_settings() {
   esac
 }
 
+require_jq() {
+  command -v jq >/dev/null 2>&1 || { echo "op-mint: jq is not installed" >&2; exit 2; }
+}
+
+has_token() {
+  [ -f "$1" ] && jq -e '(.env.OP_SERVICE_ACCOUNT_TOKEN // "") != ""' "$1" >/dev/null 2>&1
+}
+
+# Prints what is wrong with the expiry of the token in a settings file, and
+# nothing when the file has no token or the token is fine.
+token_state() {
+  has_token "$1" || return 0
+  jq -r --argjson warn_days "$warn_days" '
+    (.env.OP_SERVICE_ACCOUNT_TOKEN_EXPIRES_AT // "") as $at
+    | (try ($at | fromdateiso8601) catch null) as $expires
+    | if $expires == null then "expiry unknown"
+      elif $expires <= now then "expired at \($at)"
+      elif $expires - now <= $warn_days * 86400 then "expires at \($at)"
+      else empty end
+  ' "$1"
+}
+
+op_check() {
+  require_jq
+  found=0
+  for p in $profiles; do
+    state="$(token_state "$(profile_settings "$p")")"
+    [ -n "$state" ] || continue
+    printf 'op-mint: %s: %s\n' "$p" "$state"
+    found=1
+  done
+  [ "$found" = 1 ] || return 0
+  echo "op-mint: run op-mint --renew"
+  return 1
+}
+
+op_renew() {
+  case "${1:-}" in
+    "" | --all) ;;
+    *) echo "usage: op-mint --renew [--all]" >&2; exit 2 ;;
+  esac
+  require_jq
+
+  due=""
+  for p in $profiles; do
+    settings="$(profile_settings "$p")"
+    if [ "${1:-}" = "--all" ]; then
+      has_token "$settings" || continue
+    else
+      [ -n "$(token_state "$settings")" ] || continue
+    fi
+    due="$due $p"
+  done
+  [ -n "$due" ] || { echo "op-mint: nothing to renew"; return 0; }
+
+  renewed=""
+  failed=""
+  for p in $due; do
+    # A process of its own, so that set -e still stops a failing mint inside this test.
+    if sh "$0" "$p"; then renewed="$renewed $p"; else failed="$failed $p"; fi
+  done
+  echo "op-mint: renewed:${renewed:- none}"
+  [ -n "$failed" ] || return 0
+  echo "op-mint: failed:$failed"
+  return 1
+}
+
 op_mint() {
-  if [ "${1:-}" = "--list" ]; then
-    for p in global vers cloud boxxy nixie noslop osrs pepys wow-forever imp atc mindbutter; do
-      printf '%-12s %s\n             -> %s\n' "$p" "$(profile_vaults "$p")" "$(profile_settings "$p")"
-    done
-    return
-  fi
+  case "${1:-}" in
+    --list)
+      for p in $profiles; do
+        printf '%-12s %s\n             -> %s\n' "$p" "$(profile_vaults "$p")" "$(profile_settings "$p")"
+      done
+      return
+      ;;
+    --check) op_check; return ;;
+    --renew) shift; op_renew "$@"; return ;;
+  esac
 
   profile="${1:?usage: op-mint <profile> (op-mint --list)}"
   vaults="$(profile_vaults "$profile")" || { echo "op-mint: unknown profile '$profile'" >&2; exit 2; }
@@ -78,18 +161,23 @@ op_mint() {
   # Mint with the human account: op-win reaches the Windows app from WSL.
   if command -v op-win >/dev/null 2>&1; then op_bin=op-win; else op_bin=op; fi
   name="claude-$profile-$(date +%Y%m%d)"
+  # Read the clock before the mint, so the recorded time is never later than the real one.
+  expires_at="$(jq -rn --argjson days "$token_days" 'now + $days * 86400 | todate')"
   # shellcheck disable=SC2086 # $vaults is a list of flags
   token="$(env -u OP_SERVICE_ACCOUNT_TOKEN "$op_bin" service-account create "$name" \
-    --expires-in=30d $vaults --format=json | tr -d '\r' | jq -r .token)"
+    --expires-in="${token_days}d" $vaults --format=json | tr -d '\r' | jq -r .token)"
   [ -n "$token" ] && [ "$token" != null ] || { echo "op-mint: mint failed" >&2; exit 1; }
 
   [ -f "$settings" ] || echo '{}' > "$settings"
   tmp="$settings.tmp.$$"
   upload_ref="op://$(profile_upload_vault "$profile")/files-upload-token/credential"
   upload_url="https://files.geoff.cloud/api/files"
-  (umask 077 && jq --arg t "$token" --arg r "$upload_ref" --arg u "$upload_url" \
-    '.env.OP_SERVICE_ACCOUNT_TOKEN = $t | .env.CLOUD_FILES_URL = $u | .env.CLOUD_FILES_TOKEN_REF = $r | .env |= with_entries(select(.key | (startswith("VERIFY_UPLOAD" + "_") or startswith("PR_EVIDENCE" + "_")) | not))' "$settings" > "$tmp")
-  mv "$tmp" "$settings"
+  (umask 077 && jq --arg t "$token" --arg e "$expires_at" --arg r "$upload_ref" --arg u "$upload_url" \
+    '.env.OP_SERVICE_ACCOUNT_TOKEN = $t | .env.OP_SERVICE_ACCOUNT_TOKEN_EXPIRES_AT = $e | .env.CLOUD_FILES_URL = $u | .env.CLOUD_FILES_TOKEN_REF = $r | .env |= with_entries(select(.key | (startswith("VERIFY_UPLOAD" + "_") or startswith("PR_EVIDENCE" + "_")) | not))' "$settings" > "$tmp") && mv "$tmp" "$settings" || {
+    rm -f "$tmp"
+    echo "op-mint: could not write $settings" >&2
+    exit 1
+  }
   chmod 600 "$settings"
 
   echo "op-mint: minted $name -> $settings (takes effect next session)"
