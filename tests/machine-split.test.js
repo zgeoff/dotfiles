@@ -65,6 +65,14 @@ test('it gives a machine that is not personal only the listed skills', () => {
   expect(ctx.listSharedNames('.claude/skills')).toStrictEqual(['build-feature', 'function-naming']);
 });
 
+// A new hook fails this test until it is listed here, or kept to personal machines in the block of
+// home/.chezmoiignore for machines that are not personal.
+test('it gives a machine that is not personal only the listed hooks', () => {
+  const ctx = setupTest();
+
+  expect(ctx.listSharedNames('.claude/hooks')).toStrictEqual(['guard-bash.sh', 'require-agent-model.sh']);
+});
+
 test('it keeps 1Password references and personal host names out of each file a machine that is not personal gets', () => {
   const ctx = setupTest();
 
