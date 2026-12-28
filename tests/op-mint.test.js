@@ -409,3 +409,20 @@ test('#check lists the other profiles when a settings file cannot be read a seco
     stderr: '',
   });
 });
+
+// Each case stops jq's clock with a definition in ~/.jq, so the time left is exact.
+test.each([
+  ['exactly 5 days', '2099-03-06T00:00:00Z', 1, 'op-mint: global: expires at 2099-03-06T00:00:00Z\nop-mint: run op-mint --renew\n'],
+  ['a second more than 5 days', '2099-03-06T00:00:01Z', 0, ''],
+])('#check decides on a token with %s left', (_left, expiresAt, code, stdout) => {
+  const ctx = setupTest();
+  writeFileSync(join(ctx.home, '.jq'), `def now: ${Date.parse('2099-03-01T00:00:00Z') / 1000};\n`);
+  ctx.writeSettings(join(ctx.home, '.claude/settings.json'), {
+    OP_SERVICE_ACCOUNT_TOKEN: 'anvil',
+    OP_SERVICE_ACCOUNT_TOKEN_EXPIRES_AT: expiresAt,
+  });
+
+  const result = ctx.mint('--check');
+
+  expect(result).toStrictEqual({ code, stdout, stderr: '' });
+});
