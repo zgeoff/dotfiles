@@ -14,7 +14,7 @@ model_auto_compact_token_limit = 500000
 approvals_reviewer = "auto_review"
 # Codex CLI config — managed by chezmoi (dotfiles: home/dot_codex/modify_private_config.toml.tmpl).
 
-model = "gpt-6.1-sol"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "medium" # one step below Claude effortLevel = high, to cut Codex usage
 personality = "pragmatic"         # closest built-in to Brief; the full style is in developer_instructions
 
@@ -48,6 +48,7 @@ notification_condition = "unfocused"
 status_line = ["current-dir", "git-branch", "branch-changes", "pull-request-number", "used-tokens", "context-used", "five-hour-limit", "weekly-limit", "model-with-reasoning"]
 terminal_title = ["spinner", "project", "branch"]
 screen_reader_detection_done = true
+auto_recap = false
 TOML
 
 owned='sandbox_workspace_write|features|agents|tui'
