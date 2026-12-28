@@ -1,5 +1,5 @@
 import { expect, onTestFinished, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const hookPath = join(import.meta.dir, '../home/dot_claude/hooks/executable_warn-token-expiry.sh');
@@ -16,6 +16,8 @@ function setupTest() {
   return {
     home,
     bin,
+    // Puts jq in `bin`, because the system folders do not hold it on every machine.
+    linkJq: () => symlinkSync(Bun.which('jq'), join(bin, 'jq')),
     // Puts the source op-mint in `folder`, under the name it has once chezmoi applies it.
     installOpMint: (folder) => {
       mkdirSync(folder, { recursive: true });
@@ -50,10 +52,11 @@ test('it shows the user the tokens that op-mint --check lists', () => {
 
 test('it finds op-mint in ~/.local/bin when PATH does not hold it', () => {
   const ctx = setupTest();
+  ctx.linkJq();
   ctx.installOpMint(join(ctx.home, '.local/bin'));
   ctx.writeGlobalEnv({ OP_SERVICE_ACCOUNT_TOKEN: 'anvil' });
 
-  const result = ctx.run('/usr/bin:/bin');
+  const result = ctx.run(`${ctx.bin}:/usr/bin:/bin`);
 
   expect(JSON.parse(result.stdout).systemMessage).toStartWith('op-mint: global: expiry unknown');
 });
@@ -73,8 +76,9 @@ test('it stays silent when every token is fine', () => {
 
 test('it exits 0 and stays silent when op-mint is missing', () => {
   const ctx = setupTest();
+  ctx.linkJq();
 
-  const result = ctx.run('/usr/bin:/bin');
+  const result = ctx.run(`${ctx.bin}:/usr/bin:/bin`);
 
   expect(result).toStrictEqual({ code: 0, stdout: '', stderr: '' });
 });
