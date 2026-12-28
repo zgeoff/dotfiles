@@ -113,6 +113,42 @@ test.each(['enabled = false', 'enabled_tools = ["read"]', 'disabled_tools = ["wr
   expect(result.stderr.toString()).toContain('Codex MCP');
 });
 
+test('let only the local atc server forget sessions without review', async () => {
+  const ctx = setupTest({ personal: true });
+  ctx.setClaude({ mcpServers: { atc: { command: 'tower' }, 'atc-harbour': { command: 'tower' } } });
+
+  expect((await ctx.applySettings(live)).mcp_servers).toStrictEqual({
+    atc: { command: 'tower', args: [], tools: { atc_session_forget: { approval_mode: 'approve' } } },
+    'atc-harbour': { command: 'tower', args: [] },
+  });
+});
+
+test('keep the forget rule across applies', async () => {
+  const ctx = setupTest({ personal: true });
+  ctx.setClaude({ mcpServers: { atc: { command: 'tower' } } });
+
+  const first = (await ctx.render('')).text();
+  expect((await ctx.render(first)).text()).toBe(first);
+});
+
+test.each([{}, { work: true }, { personal: true, work: true }])('keep a forget rule set by hand on %j', async (machine) => {
+  const ctx = setupTest(machine);
+  const local = '[mcp_servers."atc"]\ncommand = "tower"\n\n[mcp_servers."atc".tools.atc_session_forget]\napproval_mode = "approve"\n\n';
+
+  expect((await ctx.applySettings(local)).mcp_servers).toStrictEqual(TOML.parse(local).mcp_servers);
+});
+
+test.each(['', 'approval_mode = "prompt"', 'approval_mode = "approve"\n\noutput_token_limit = 40', '\n[projects."/tmp/loom"]\ntrust_level = "trusted"'])('stop before replacing a changed forget rule %s', async (rule) => {
+  const ctx = setupTest({ personal: true });
+  ctx.setClaude({ mcpServers: { atc: { command: 'tower' } } });
+
+  const result = await ctx.render(`[mcp_servers."atc"]\ncommand = "tower"\n[mcp_servers."atc".tools.atc_session_forget]\n${rule}\n`).nothrow();
+  expect({ exitCode: result.exitCode, stderr: result.stderr.toString() }).toStrictEqual({
+    exitCode: 1,
+    stderr: 'Review Codex MCP tool restrictions before replacing the server list\n',
+  });
+});
+
 test.each([
   { command: 'bridge', args: ['-H', 'X-Api-Key: fixture'] },
   { command: 'bridge', args: ['--api-key', 'fixture'] },
