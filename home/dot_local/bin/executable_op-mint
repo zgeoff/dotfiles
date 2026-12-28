@@ -78,7 +78,8 @@ token_state() {
   has_token "$1" || return 0
   jq -r --argjson warn_days "$warn_days" '
     (.env.OP_SERVICE_ACCOUNT_TOKEN_EXPIRES_AT // "") as $at
-    | (try ($at | fromdateiso8601) catch null) as $expires
+    # jq rolls a day that does not exist, such as 30 February, over into the next month.
+    | (try ($at | fromdateiso8601 | if todate == $at then . else null end) catch null) as $expires
     | if $expires == null then "expiry unknown"
       elif $expires <= now then "expired at \($at)"
       elif $expires - now <= $warn_days * 86400 then "expires at \($at)"

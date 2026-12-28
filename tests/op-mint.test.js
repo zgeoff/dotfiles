@@ -241,6 +241,7 @@ test.each([
   ['no recorded time', {}],
   ['a time that does not parse', { OP_SERVICE_ACCOUNT_TOKEN_EXPIRES_AT: 'next harvest' }],
   ['a time that is not text', { OP_SERVICE_ACCOUNT_TOKEN_EXPIRES_AT: 7 }],
+  ['a day that does not exist', { OP_SERVICE_ACCOUNT_TOKEN_EXPIRES_AT: '2099-02-30T00:00:00Z' }],
 ])('#check lists the expiry of a token with %s as unknown', (_state, recorded) => {
   const ctx = setupTest();
   ctx.writeSettings(join(ctx.home, 'projects/boxxy/.claude/settings.local.json'), {
