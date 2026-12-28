@@ -16,7 +16,7 @@
 # It also adds the SessionStart hook that warns before an op-mint token expires, and
 # keeps every other SessionStart hook in the live file.
 # On any other machine, chezmoi keeps the env overrides, where a scoped GitHub
-# token for agents lives, and removes the op-mint allow rules.
+# token for agents lives, and removes the op-mint allow rules and the expiry hook.
 # Removing a key here does not remove it from the live file.
 set -eu
 current=$(cat)
@@ -119,6 +119,8 @@ printf '%s' "$current" | jq --indent 2 --argjson automode "$automode" --argjson 
   }
 }' '. * $owned
   | if $automode != null then .autoMode = $automode else . end
+  # the hook command that warns before an op-mint token expires
+  | "sh \"{{ .chezmoi.homeDir }}/.claude/hooks/warn-token-expiry.sh\"" as $warn
   # Geoff answers questions in plain text, so take AskUserQuestion out of the toolset
   # The Artifact tool schema costs about 14k tokens of context in every agent
   | .permissions.deny |= (
@@ -137,7 +139,6 @@ printf '%s' "$current" | jq --indent 2 --argjson automode "$automode" --argjson 
   | del(.env.GH_TOKEN, .env.GITHUB_TOKEN, .env.GIT_SSH_COMMAND)
   # warn at session start before an op-mint token expires; other tools add SessionStart
   # hooks too, so append this one only when it is absent
-  | "sh \"{{ .chezmoi.homeDir }}/.claude/hooks/warn-token-expiry.sh\"" as $warn
   | .hooks.SessionStart |= (
       (. // []) | if any(.[]; any(.hooks[]?; .command == $warn)) then .
       else . + [{ "matcher": "startup|resume|fork", "hooks": [{ "type": "command", "command": $warn, "timeout": 10 }] }] end
@@ -147,5 +148,14 @@ printf '%s' "$current" | jq --indent 2 --argjson automode "$automode" --argjson 
   # op-mint is not installed here, so drop the rules an earlier render added
   | if (.permissions.allow | type) == "array"
     then .permissions.allow |= map(select((type == "string" and test("^Bash\\(op-mint[ :)]")) | not))
+    else . end
+  # and the expiry hook, with the group and the event it leaves empty
+  | if any(.hooks.SessionStart[]?.hooks[]?; .command == $warn)
+    then .hooks.SessionStart |= map(
+        if any(.hooks[]?; .command == $warn)
+        then .hooks |= map(select(.command != $warn)) | select(.hooks != [])
+        else . end
+      )
+      | if .hooks.SessionStart == [] then del(.hooks.SessionStart) else . end
     else . end
 {{- end }}'
