@@ -25,15 +25,15 @@ echo a token or a secret value.
 - Claude Code loads the token from `env.OP_SERVICE_ACCOUNT_TOKEN`, so plain `op item get …` works
   there. In any other agent, or in a Claude session started before a re-mint, read it inline:
   `OP_SERVICE_ACCOUNT_TOKEN=$(jq -r .env.OP_SERVICE_ACCOUNT_TOKEN <settings file>) op …`.
-- Tokens expire after 30 days. Each mint records when in `env.OP_SERVICE_ACCOUNT_TOKEN_EXPIRES_AT`,
-  in the same settings file as the token. `op-mint --check` lists each token that has expired,
-  expires within 5 days or has no readable expiry. `op-mint --renew` mints again for those
-  profiles, and `op-mint --renew --all` for every profile that has a token. Each mint may need my
+- Tokens expire after 30 days. Each mint writes the expiry to `env.OP_SERVICE_ACCOUNT_TOKEN_EXPIRES_AT`,
+  in the same settings file as the token. Run `op-mint --check` to list each token that has expired,
+  expires within 5 days or has no readable expiry. Run `op-mint --renew` to mint again for those
+  profiles, or `op-mint --renew --all` for every profile that has a token. Each mint may need my
   approval.
 - When an `op` call fails auth, re-mint with `op-mint <profile>`
   (dotfiles `~/.local/bin/op-mint`; `op-mint --list` shows the profiles). Don't ask me to sign in the
-  Linux CLI; `op-mint` mints through `op-win`, which reaches my Windows 1Password app; approving may
-  need a tap. A new profile or vault means editing `op-mint`, not minting by hand.
+  Linux CLI. `op-mint` mints through `op-win`, which reaches my Windows 1Password app, and I may need
+  to tap to approve. To add a profile or vault, edit `op-mint`, and don't mint by hand.
 - Each mint makes a new `claude-<profile>-<date>` service account — prune stale ones in the
   1Password web UI occasionally.
 
