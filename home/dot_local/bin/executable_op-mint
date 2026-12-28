@@ -103,7 +103,8 @@ op_check() {
 }
 
 op_renew() {
-  case "${1:-}" in
+  # Refuse every extra argument, so that an unknown option never mints.
+  case "$*" in
     "" | --all) ;;
     *) echo "usage: op-mint --renew [--all]" >&2; exit 2 ;;
   esac

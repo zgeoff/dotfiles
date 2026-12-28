@@ -362,11 +362,11 @@ test('#renew says there is nothing to renew when no profile is due', () => {
   });
 });
 
-test('#renew rejects an argument other than --all without minting', () => {
+test.each([[['--everything']], [['--all', '--dry-run']], [['', '--dry-run']]])('#renew rejects the arguments %j without minting', (args) => {
   const ctx = setupTest();
   ctx.writeSettings(join(ctx.home, '.claude/settings.json'), { OP_SERVICE_ACCOUNT_TOKEN: 'anvil' });
 
-  const result = ctx.mint('--renew', '--everything');
+  const result = ctx.mint('--renew', ...args);
 
   expect({ code: result.code, calledOpWin: ctx.hasCalls() }).toStrictEqual({ code: 2, calledOpWin: false });
 });
