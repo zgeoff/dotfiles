@@ -387,3 +387,25 @@ test('it leaves the settings file as it was when 1Password prints a token and th
     settings: before,
   });
 });
+
+test('#check lists the other profiles when a settings file cannot be read a second time', () => {
+  const ctx = setupTest();
+  ctx.writeSettings(join(ctx.home, '.claude/settings.json'), { OP_SERVICE_ACCOUNT_TOKEN: 'anvil' });
+  ctx.writeSettings(join(ctx.home, 'projects/boxxy/.claude/settings.local.json'), { OP_SERVICE_ACCOUNT_TOKEN: 'tongs' });
+  // A stand-in for jq that fails its second read of the global file, as jq does when the file has
+  // gone since the first.
+  const seen = join(ctx.home, 'global-read');
+  writeFileSync(
+    join(ctx.home, 'bin/jq'),
+    `#!/bin/sh\ncase "$*" in *'${ctx.home}/.claude/settings.json') [ -e '${seen}' ] && exit 2; : > '${seen}' ;; esac\nexec '${Bun.which('jq')}' "$@"\n`,
+  );
+  chmodSync(join(ctx.home, 'bin/jq'), 0o755);
+
+  const result = ctx.mint('--check');
+
+  expect(result).toStrictEqual({
+    code: 1,
+    stdout: 'op-mint: boxxy: expiry unknown\nop-mint: run op-mint --renew\n',
+    stderr: '',
+  });
+});

@@ -91,7 +91,8 @@ op_check() {
   require_jq
   found=0
   for p in $profiles; do
-    state="$(token_state "$(profile_settings "$p")")"
+    # A file that goes away during the scan must not hide the profiles after it.
+    state="$(token_state "$(profile_settings "$p")")" || continue
     [ -n "$state" ] || continue
     printf 'op-mint: %s: %s\n' "$p" "$state"
     found=1
