@@ -50,6 +50,8 @@ packages/**
 .config/pc-backup/**
 # mints tokens against the personal 1Password account
 .local/bin/op-mint
+# warns before an op-mint token expires
+.claude/hooks/warn-token-expiry.sh
 # reaches the personal 1Password vaults
 .claude/skills/credentials
 .claude/skills/credentials/**

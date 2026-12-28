@@ -324,3 +324,65 @@ test('it runs the agent model and find hooks before each Agent and Bash call', a
     ['Bash', 'sh "/home/wren/.claude/hooks/guard-bash.sh"'],
   ]);
 });
+
+test('it adds the token expiry hook once over two applies and keeps a foreign SessionStart hook', async () => {
+  const ctx = setupTest();
+  const foreign = { hooks: [{ type: 'command', command: 'sh /opt/kite/greet.sh' }] };
+  const machine = {
+    personal: true,
+    decrypted: { '.chezmoitemplates/claude/automode.json.age': '{ "environment": [] }\n' },
+  };
+  const first = await ctx.applySettings({ hooks: { SessionStart: [foreign] } }, machine);
+
+  const result = await ctx.applySettings(JSON.parse(first.stdout.toString()), machine);
+
+  expect(JSON.parse(result.stdout.toString()).hooks.SessionStart).toStrictEqual([
+    foreign,
+    {
+      matcher: 'startup|resume|fork',
+      hooks: [{ type: 'command', command: 'sh "/home/wren/.claude/hooks/warn-token-expiry.sh"', timeout: 10 }],
+    },
+  ]);
+});
+
+test('it adds no SessionStart hook on a machine that is not personal', async () => {
+  const ctx = setupTest();
+
+  const result = await ctx.applySettings({}, { personal: false, decrypted: {} });
+
+  expect(JSON.parse(result.stdout.toString()).hooks.SessionStart).toBeUndefined();
+});
+
+test('it removes the token expiry hook from a machine that stops being personal and keeps a foreign one', async () => {
+  const ctx = setupTest();
+  const foreign = { hooks: [{ type: 'command', command: 'sh /opt/kite/greet.sh' }] };
+  const personal = await ctx.applySettings(
+    { hooks: { SessionStart: [foreign] } },
+    { personal: true, decrypted: { '.chezmoitemplates/claude/automode.json.age': '{ "environment": [] }\n' } },
+  );
+
+  const result = await ctx.applySettings(JSON.parse(personal.stdout.toString()), { personal: false, decrypted: {} });
+
+  expect(JSON.parse(result.stdout.toString()).hooks.SessionStart).toStrictEqual([foreign]);
+});
+
+test('it keeps a foreign command that shares a group with the token expiry hook it removes', async () => {
+  const ctx = setupTest();
+  const foreign = { type: 'command', command: 'sh /opt/kite/greet.sh' };
+  const expiry = { type: 'command', command: 'sh "/home/wren/.claude/hooks/warn-token-expiry.sh"' };
+  const live = { hooks: { SessionStart: [{ matcher: 'startup', hooks: [foreign, expiry] }] } };
+
+  const result = await ctx.applySettings(live, { personal: false, decrypted: {} });
+
+  expect(JSON.parse(result.stdout.toString()).hooks.SessionStart).toStrictEqual([{ matcher: 'startup', hooks: [foreign] }]);
+});
+
+test('it drops the SessionStart key when the token expiry hook was its only entry', async () => {
+  const ctx = setupTest();
+  const expiry = { type: 'command', command: 'sh "/home/wren/.claude/hooks/warn-token-expiry.sh"' };
+  const live = { hooks: { SessionStart: [{ hooks: [expiry] }] } };
+
+  const result = await ctx.applySettings(live, { personal: false, decrypted: {} });
+
+  expect(JSON.parse(result.stdout.toString()).hooks).not.toHaveProperty('SessionStart');
+});
