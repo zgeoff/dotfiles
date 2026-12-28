@@ -14,7 +14,7 @@ model_auto_compact_token_limit = 500000
 approvals_reviewer = "auto_review"
 # Codex CLI config — managed by chezmoi (dotfiles: home/dot_codex/modify_private_config.toml.tmpl).
 
-model = "gpt-6.1-sol"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "medium" # one step below Claude effortLevel = high, to cut Codex usage
 personality = "pragmatic"         # closest built-in to Brief; the full style is in developer_instructions
 
@@ -48,6 +48,7 @@ notification_condition = "unfocused"
 status_line = ["current-dir", "git-branch", "branch-changes", "pull-request-number", "used-tokens", "context-used", "five-hour-limit", "weekly-limit", "model-with-reasoning"]
 terminal_title = ["spinner", "project", "branch"]
 screen_reader_detection_done = true
+auto_recap = false
 TOML
 
 owned='sandbox_workspace_write|features|agents|tui'
@@ -88,7 +89,12 @@ elif .[0].mcpServers == null then empty
 elif (.[0].mcpServers | type) != "object" then error("Expected a Claude Code server map")
 elif .[0].mcpServers == {} then "[mcp_servers]"
 else .[0].mcpServers | to_entries | sort_by(.key)[] | .key as $name |
-  "[mcp_servers.\(.key | tojson)]", (.value | settings($name)), ""
+  "[mcp_servers.\(.key | tojson)]", (.value | settings($name)), "",
+  # Let Codex forget finished atc sessions without the auto-reviewer. Only the
+  # local daemon gets this: the servers for other daemons keep their review.
+  (if $name == "atc" then
+     "[mcp_servers.\"atc\".tools.atc_session_forget]", field("approval_mode"; "approve"), ""
+   else empty end)
 end
 JQ
   )
@@ -106,18 +112,29 @@ input=$(cat)
 owned_header="^[[:space:]]*\\[[[:space:]]*($owned)[[:space:]]*\\][[:space:]]*(#.*)?$"
 export owned_header
 out=$(printf '%s\n' "$input" | awk -v sq="'''" -v dq='"""' '
+  function stop() {
+    print "Review Codex MCP tool restrictions before replacing the server list" > "/dev/stderr"
+    stopped = 1
+    exit 1
+  }
   !ml && /^[ \t]*\[/ {
+    if (rule && !approved) stop()
     started = 1
     skip = ($0 ~ ENVIRON["owned_header"])
     mcp = skip && /^[[:space:]]*\[[[:space:]]*mcp_servers/
     parent = mcp && /^[[:space:]]*\[[[:space:]]*mcp_servers[[:space:]]*\]/
+    # Accept the one tool rule this script writes, while its table holds only that line.
+    rule = skip && $0 == "[mcp_servers.\"atc\".tools.atc_session_forget]"
+    approved = 0
+    if (rule) { mcp = 0; next }
+  }
+  rule && NF {
+    if ($0 != "approval_mode = \"approve\"") stop()
+    approved = 1
   }
   mcp && ((parent && /^[[:space:]]*[^[:space:]#\[]/) ||
           /^[[:space:]]*["\047]?(enabled|enabled_tools|disabled_tools|tools|default_tools_approval_mode)["\047]?[[:space:]]*[.=]/ ||
-          /^[[:space:]]*\[.*[.][[:space:]]*(tools|"tools"|\047tools\047)[[:space:]]*[.\]]/) {
-    print "Review Codex MCP tool restrictions before replacing the server list" > "/dev/stderr"
-    exit 1
-  }
+          /^[[:space:]]*\[.*[.][[:space:]]*(tools|"tools"|\047tools\047)[[:space:]]*[.\]]/) { stop() }
   started && !skip { print }
   {
     line = $0
@@ -134,6 +151,7 @@ out=$(printf '%s\n' "$input" | awk -v sq="'''" -v dq='"""' '
       }
     }
   }
+  END { if (!stopped && rule && !approved) stop() }
 ')
 
 # Fail closed: every unowned header in the input must survive. If the string
