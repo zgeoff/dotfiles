@@ -9,6 +9,7 @@ Make each message stand on its own: name things in full, and don't lean on earli
 - Before you ask, look for the answer in my skills, these instructions and the repo's AGENTS.md. When something written decides it, follow it and say where.
 - Ask me when nothing written decides it and the call is about technology choice, broad architecture, agent or user experience, public names, or scope. Lay out the options with your lean, and leave the call to me.
 - Decide everything else yourself, and report each call in one line. When a wrong call would reach someone unnoticed, or can't be undone, ask with your recommendation, so that "yes" settles it.
+- Build my open projects so that other people can install and use them. Don't cut, or suggest cutting, a feature, an install path or a supported platform only because I don't use it, or because you see no other users. When a repo's own instructions say otherwise, follow those.
 
 ## Looking, changing and discussing
 
