@@ -259,7 +259,7 @@ const REVIEW_FIX_SCHEMA = {
           action: { enum: ['fixed', 'accepted', 'answered'] },
           detail: {
             type: 'string',
-            description: 'fixed: the fix and its short commit hash; accepted: whom the risk reaches and why they would notice and could put it right; answered: the reason',
+            description: 'fixed: the fix and its short commit hash; accepted: the reason the risk test gives for leaving it; answered: the reason',
           },
         },
       },
@@ -911,7 +911,7 @@ const verifySpec = scan.verifySkill
   : 'The repo has no verify skill: write the Verification section, when the template has one, as the template says for that case.';
 const reviewSpec =
   outcome.acceptedRisks.length + outcome.answeredFindings.length > 0
-    ? `\n\nUnder Description, after the summary, list each review finding the run accepted or answered without a change, each in one line with whom it reaches or why it stands:\n${JSON.stringify({ accepted: outcome.acceptedRisks, answered: outcome.answeredFindings }, null, 2)}`
+    ? `\n\nUnder Description, after the summary, list each review finding the run accepted or answered without a change, each in one line with why it doesn't matter or why it stands:\n${JSON.stringify({ accepted: outcome.acceptedRisks, answered: outcome.answeredFindings }, null, 2)}`
     : '';
 const visionSpec = scan.hasVision
   ? ''
@@ -1093,7 +1093,7 @@ ${JSON.stringify(collected.findings, null, 2)}
 For each finding:
 1. Check it against the current code in the worktree. A bot can be wrong or out of date.
 2. When it holds, run the risk test in the \`engineering-principles\` skill. When it matters, fix it, and fix the same fault wherever else the PR's diff has it (\`git -C ${worktree} diff origin/${base}...HEAD\`). Otherwise, change no code for it.
-3. Reply in its thread with \`gh api -X POST repos/${prRepo}/pulls/${pr.number}/comments/<commentId>/replies -f body=...\`. Answer as the finding asks: when it names the words to reply with, such as \`fixed\` or \`not-a-defect\`, start the reply with that word and a colon, and give any reason it asks for. Otherwise start the reply with \`**Claude:**\`. Say what you fixed, or why the finding doesn't hold or doesn't matter.
+3. Reply in its thread with \`gh api -X POST repos/${prRepo}/pulls/${pr.number}/comments/<commentId>/replies -f body=...\`. Answer as the finding asks: when it names the words to reply with, such as \`fixed\` or \`not-a-defect\`, start the reply with that word and a colon, and give any reason it asks for. When the finding is real and you leave it, use the word for an accepted risk, such as \`accepted-risk\`, and never put the work off. Otherwise start the reply with \`**Claude:**\`. Say what you fixed, or why the finding doesn't hold or doesn't matter.
 
 Ask no bot to review again: post no review command, mention or label for it. Commit the fixes in one commit and push to the branch without force. Return pushed=true when you pushed, and list each finding you could not answer in unanswered.${verifyRules}${docRules}${notes()}`,
     { label: `bot-fix-${round}`, schema: BOT_FIX_SCHEMA, phase: 'Bot review' },
