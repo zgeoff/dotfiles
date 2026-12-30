@@ -666,7 +666,7 @@ ${REPO_RULES}
 Act on each finding as "Act on the findings" in ${prep.secondOpinionDir}/references/code-review.md says, with the risk test under "Risks" in ${prep.principlesDir}/SKILL.md. The plan is in ${planFile}.
 
 - A defect: reproduce it with the check it gives, or with a test that fails, then fix it. When you can't reproduce it, change nothing for it, and answer it with what you tried.
-- A risk: run the risk test. Accept a risk that the person it reaches would notice and could put right: change no code for it. Prevent one that reaches someone unnoticed, or can't be undone, and add a test that fails without the fix. A risk the plan or its design accepts stays accepted, unless the change alters whom it reaches or whether they would notice.
+- A risk: run the risk test. Accept one that doesn't matter, and change no code for it. Close one that does, and add a test that fails without the fix. A risk the plan or its design accepts stays accepted, unless the change alters whom it reaches or whether they would notice.
 - Something unneeded: cut it, or answer the finding with why the plan needs it.
 
 Weigh each finding against the repo's vision too. When the fix it asks for would work against the vision, build nothing for it: answer it with the conflict, quoting the vision's line.
@@ -1092,8 +1092,8 @@ ${JSON.stringify(collected.findings, null, 2)}
 
 For each finding:
 1. Check it against the current code in the worktree. A bot can be wrong or out of date.
-2. When it holds, fix it, and fix the same fault wherever else the PR's diff has it (\`git -C ${worktree} diff origin/${base}...HEAD\`).
-3. Reply in its thread with \`gh api -X POST repos/${prRepo}/pulls/${pr.number}/comments/<commentId>/replies -f body=...\`. Answer as the finding asks: when it names the words to reply with, such as \`fixed\` or \`not-a-defect\`, start the reply with that word and a colon, and give any reason it asks for. Otherwise start the reply with \`**Claude:**\`. Say what you fixed, or why the finding doesn't hold.
+2. When it holds, run the risk test in the \`engineering-principles\` skill. When it matters, fix it, and fix the same fault wherever else the PR's diff has it (\`git -C ${worktree} diff origin/${base}...HEAD\`). Otherwise, change no code for it.
+3. Reply in its thread with \`gh api -X POST repos/${prRepo}/pulls/${pr.number}/comments/<commentId>/replies -f body=...\`. Answer as the finding asks: when it names the words to reply with, such as \`fixed\` or \`not-a-defect\`, start the reply with that word and a colon, and give any reason it asks for. Otherwise start the reply with \`**Claude:**\`. Say what you fixed, or why the finding doesn't hold or doesn't matter.
 
 Ask no bot to review again: post no review command, mention or label for it. Commit the fixes in one commit and push to the branch without force. Return pushed=true when you pushed, and list each finding you could not answer in unanswered.${verifyRules}${docRules}${notes()}`,
     { label: `bot-fix-${round}`, schema: BOT_FIX_SCHEMA, phase: 'Bot review' },
