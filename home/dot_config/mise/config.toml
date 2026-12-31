@@ -10,7 +10,7 @@ go = "1.27.5"
 node = "24.24.0"
 python = "3.15.3"
 ruby = "4.0.10"
-pnpm = "11"
+pnpm = "12"
 
 # global CLI tools
 "npm:agent-browser" = "latest"
